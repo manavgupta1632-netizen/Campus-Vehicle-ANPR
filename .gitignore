@@ -1,0 +1,33 @@
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment variables
+.env
+
+# Runtime data, logs, and database
+logs/*.log
+database/*.db
+database/*.db-journal
+detected_plates/*
+!detected_plates/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+
+# Large model weights (obtain separately per models/README.md)
+models/*.pt
+models/*.onnx
+!models/README.md
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

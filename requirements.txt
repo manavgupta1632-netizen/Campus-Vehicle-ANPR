@@ -1,0 +1,13 @@
+# Core Application & Computer Vision Dependencies (Python 3.11 recommended)
+ultralytics>=8.3.0
+opencv-python>=4.9.0.80
+easyocr>=1.7.1
+pillow>=10.3.0
+numpy>=2.0.0,<3.0.0
+
+# Dashboard & Data Handling
+streamlit>=1.38.0
+pandas>=2.2.0
+
+# Automated Testing
+pytest>=8.2.0
