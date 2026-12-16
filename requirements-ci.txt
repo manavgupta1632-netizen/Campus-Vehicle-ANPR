@@ -1,0 +1,9 @@
+# CPU-only unit and dashboard tests. No inference weights or camera required.
+numpy==2.4.6
+opencv-python-headless==4.11.0.86
+altair==6.4.0
+pandas==3.0.6
+psutil==7.2.2
+pytest==9.2.0
+streamlit==1.68.0
+websockets==17.4

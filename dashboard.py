@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -78,6 +79,27 @@ def _inject_custom_css() -> None:
         [data-testid="stForm"],[data-testid="stFileUploaderDropzone"] {
             background:white;border:1px solid #dce6ec;border-radius:14px}
         [data-testid="stFileUploaderDropzone"] {border:1px dashed #81aba8;padding:24px}
+        .stMainBlockContainer:has(.login-brand) {max-width:560px;padding:clamp(5rem,14vh,11rem) 24px 3rem}
+        .login-brand {display:flex;align-items:center;gap:14px;margin-bottom:6px}
+        .login-brand b {font-size:30px;letter-spacing:-1px;line-height:1.3}
+        .login-brand small {display:block;color:#08786f;font-weight:700;letter-spacing:1.8px}
+        .gate-mark {display:grid;place-items:center;background:#59dfbf;color:#102b3d;
+                    height:48px;width:48px;border-radius:14px;flex-shrink:0}
+        .gate-mark::before {content:"";width:26px;height:21px;border:3px solid;
+            border-radius:5px;background:linear-gradient(currentColor,currentColor) center/60% 3px no-repeat}
+        .stMainBlockContainer:has(.login-brand) [data-testid="stForm"] {
+            padding:clamp(18px,3vw,30px);box-shadow:0 12px 36px #153c5010}
+        .stMainBlockContainer [data-testid="stCaptionContainer"] p {color:#536b7c}
+        .stMainBlockContainer [data-testid="stVerticalBlock"][class*="st-emotion-cache-"][style*="border: 1px"] {
+            background:white;border-radius:14px}
+        .stats-strip {display:grid;grid-auto-columns:1fr;grid-auto-flow:column;gap:12px;margin:4px 0 14px}
+        .stats-strip .metric-card {min-width:0}
+        @media(max-width:1050px) {
+            .stats-strip {grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+            .stats-strip .metric-card {display:block;padding:12px 14px}
+            .stats-strip .metric-card:last-child:nth-child(odd) {grid-column:1/-1;display:flex;
+                align-items:center;justify-content:space-between}
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -409,6 +431,30 @@ def _navigate(page: str) -> None:
     st.session_state["navigation"] = page
 
 
+def _stats_strip(cards):
+    tiles = "".join(
+        f'<div class="metric-card"><div class="metric-label">{escape(label)}</div>'
+        f'<div class="metric-value" style="color:{color}">{escape(str(value))}</div></div>'
+        for label, value, color in cards
+    )
+    st.html(f'<div class="stats-strip">{tiles}</div>')
+
+
+def _traffic_chart(frame):
+    """Group directions side by side so one count cannot cover the other."""
+    label = frame.index.name
+    data = frame.reset_index().melt(id_vars=label, var_name="Direction", value_name="Count")
+    chart = alt.Chart(data).mark_bar(cornerRadiusTopLeft=2, cornerRadiusTopRight=2).encode(
+        x=alt.X(f"{label}:N", sort=None, title=None, axis=alt.Axis(labelAngle=0, labelOverlap=True)),
+        xOffset="Direction:N",
+        y=alt.Y("Count:Q", title=None, axis=alt.Axis(tickMinStep=1)),
+        color=alt.Color("Direction:N", scale=alt.Scale(domain=["Entries", "Exits"],
+                        range=["#08786f", "#6782de"]), legend=alt.Legend(title=None, orient="bottom")),
+        tooltip=[label, "Direction", "Count"],
+    ).properties(height=190)
+    st.altair_chart(chart, width="stretch")
+
+
 def _render_overview_page(settings: config.RuntimeSettings, stats: dict) -> None:
     st.caption("All time · Traffic counts use confirmed readings only. Open entries have no later confirmed exit.")
     cards = [
@@ -418,9 +464,7 @@ def _render_overview_page(settings: config.RuntimeSettings, stats: dict) -> None
         ("Open entries", "unresolved_entries", "#132d42"),
         ("Awaiting review", "pending_reviews", "#a35b05"),
     ]
-    for col, (label, key, color) in zip(st.columns(5), cards):
-        with col:
-            _metric_card(label, stats[key], color)
+    _stats_strip([(label, stats[key], color) for label, key, color in cards])
 
     st.button("Explore campus analytics", on_click=_navigate, args=("Campus Analytics",), icon=":material/analytics:")
     traffic, queue = st.columns([2, 1])
@@ -433,8 +477,8 @@ def _render_overview_page(settings: config.RuntimeSettings, stats: dict) -> None
             daily["Date"] = pd.to_datetime(daily["Date"])
             history = daily.set_index("Date").asfreq("D", fill_value=0).tail(14)
             st.caption("Up to 14 days ending on the latest recorded date")
-            st.bar_chart(history[["Entries", "Exits"]], color=["#08786f", "#6782de"],
-                         height=230, stack=False)
+            history.index = history.index.strftime("%d %b")
+            _traffic_chart(history[["Entries", "Exits"]])
         else:
             st.info("The chart will appear after the first confirmed passage.")
             st.button("Open monitor", icon=":material/videocam:", on_click=_navigate,
@@ -481,16 +525,13 @@ def _render_analytics_page() -> None:
                "Estimates include entries before this period. Visits count on the exit date.")
     cards = [("Estimated on campus", len(active)), ("Open overnight", sum(r["Overnight"] for r in active)),
              ("Completed visits", len(report["completed"])), ("Mean stay", f"{mean:g} min" if mean is not None else "—")]
-    for col, (label, value) in zip(st.columns(4), cards):
-        with col:
-            _metric_card(label, value, "#08786f")
+    _stats_strip([(label, value, "#08786f") for label, value in cards])
     with st.container(border=True):
         st.markdown("#### Traffic by hour")
         if report["peaks"]:
             st.caption(f"Busiest hour starts · {', '.join(report['peaks'])} · "
                        f"{report['peak_count']} movements per peak hour across the selected dates")
-            st.bar_chart(pd.DataFrame(report["hourly"]).set_index("Hour"),
-                         color=["#08786f", "#6782de"], height=240)
+            _traffic_chart(pd.DataFrame(report["hourly"]).set_index("Hour"))
         else:
             st.info("No confirmed movements in this period.")
     tabs = st.tabs(["Open visits", "Completed visits", "Pairing issues", "Daily totals"])
@@ -551,6 +592,8 @@ def _render_observation_details(observations: List[Any], fps: float) -> None:
                     f"**Status:** `{obs.decision.review_status}`"
                 )
                 st.caption(obs.decision.reason)
+                if obs.suggestion:
+                    st.caption(f"Unverified district re-read: {obs.suggestion}. Check against the image.")
 
 
 def _render_job(job: VideoWorkerJob, polling: bool = False) -> None:
@@ -919,7 +962,8 @@ def _render_manual_review_page(reviewer: str, mode: str) -> None:
                         st.caption(ev["review_notes"])
 
                 with col_act:
-                    hints = review_candidates(ev["plate_number"], mode)
+                    has_reread = "Unverified district re-read:" in (ev.get("review_notes") or "")
+                    hints = [] if has_reread else review_candidates(ev["plate_number"], mode)
                     if hints:
                         with st.expander("Possible character mix-ups"):
                             st.caption("Check the original image first. These guesses can be wrong.")
@@ -1092,15 +1136,17 @@ def _watch_session():
 
 
 def _sign_in():
-    st.title("Campus Gate")
+    st.html("""<div class="login-brand"><span class="gate-mark"></span>
+        <div><b>Campus Gate</b><small>VEHICLE MONITOR</small></div></div>""")
     if not access.STORE.exists():
         st.info("Create the first administrator in the project terminal, then refresh this page.")
         st.code(r".\venv\Scripts\python.exe access.py", language="powershell")
         return
     with st.form("login", clear_on_submit=True):
+        st.subheader("Sign in to your account")
         name = st.text_input("Username", max_chars=40)
         password = st.text_input("Passphrase", type="password", max_chars=256)
-        if st.form_submit_button("Sign in", type="primary"):
+        if st.form_submit_button("Sign in", type="primary", width="stretch"):
             session = access.authenticate(name, password)
             if session:
                 st.session_state["identity"] = session
@@ -1172,11 +1218,7 @@ def render_dashboard() -> None:
 
     st.sidebar.html("""
         <div class="brand">
-          <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
-            <rect width="44" height="44" rx="12" fill="#59dfbf"/>
-            <path d="M10 18v-6h7m10 0h7v6m0 8v6h-7m-10 0h-7v-6M15 22h14"
-                  fill="none" stroke="#102b3d" stroke-width="3" stroke-linecap="round"/>
-          </svg><div><b>Campus Gate</b><small>VEHICLE MONITOR</small></div>
+          <span class="gate-mark"></span><div><b>Campus Gate</b><small>VEHICLE MONITOR</small></div>
         </div>""")
     page = st.sidebar.radio(
         "Navigation",
@@ -1193,7 +1235,7 @@ def render_dashboard() -> None:
     st.sidebar.divider()
     st.sidebar.text(f"{identity.name} · {identity.role}")
     st.sidebar.button("Sign out", on_click=_sign_out)
-    st.sidebar.caption("Sessions expire after 15 minutes of inactivity.")
+    st.sidebar.caption("Idle timeout · 15 minutes")
     st.sidebar.markdown("**Local system**")
     st.sidebar.caption(f"Detector weights {'available' if model_info['exists'] else 'missing'} · {model_info['device'].upper()}")
     st.sidebar.caption(f"{stats['total_events']} readings · {stats['pending_reviews']} pending")
@@ -1217,4 +1259,7 @@ def render_dashboard() -> None:
     elif page == "Manual Review Queue":
         _render_manual_review_page(identity.name, settings.plate_validation_mode)
     elif page == "System Settings":
+        access.require_admin(identity)
         _render_settings_page(settings)
+    elif page == "Administration":
+        _administration(identity)

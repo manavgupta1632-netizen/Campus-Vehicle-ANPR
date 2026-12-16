@@ -8,6 +8,14 @@ An AI-powered prototype using **Ultralytics YOLO**, **OpenCV**, **EasyOCR**, **S
 
 ---
 
+## Dashboard preview
+
+![Campus Gate overview with fictional traffic data](assets/dashboard_assets/overview.png)
+
+[Mobile overview](assets/dashboard_assets/mobile.png) · [Sign-in screen](assets/dashboard_assets/login.png)
+
+Screenshots use fictional records in an isolated test instance. Model weights are deliberately absent in the layout test.
+
 ## 1. Objectives
 
 1. Detect vehicle license plate regions in images and video frames using a plate-trained YOLO model.
@@ -258,4 +266,6 @@ See [`docs/testing.md`](docs/testing.md) for test coverage and exact observed re
 
 ### Reproducing the accuracy and stability checks
 
-Run `python evaluate.py --synthetic` with local weights for a small diagnostic. See [evaluation and replay instructions](docs/testing.md#6-reproducible-image-evaluation) for private labelled datasets, metric definitions and repeated-video tests. The manual review queue can display possible character mix-ups in Indian mode. Always verify a correction against the original crop.
+For the Windows Python 3.11 dependency snapshot, see the [installation guide](docs/installation.md). To test a checkout without private data, weights or AI packages, follow the [CI and WebSocket checks](docs/testing.md#running-the-ci-checks-without-model-weights).
+
+Run `python evaluate.py --synthetic` with local weights for a small diagnostic. See [evaluation and replay instructions](docs/testing.md#6-reproducible-image-evaluation) for private labelled datasets, metric definitions and repeated-video tests. Run `python evaluate.py --challenge` for a second synthetic set. The manual review queue can display a separate digit re-read for a malformed Indian district field, or format-based hints when no second reading is available. Always verify a correction against the original crop.

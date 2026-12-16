@@ -12,6 +12,21 @@ pytest -v
 
 ---
 
+### Running the CI checks without model weights
+
+In a separate Python 3.11 environment, run these commands from the repository root.
+
+```powershell
+python -m pip install -r requirements-ci.txt
+python -m pip check
+python -m pytest -q --tb=short
+python scripts/smoke_dashboard.py
+```
+
+The test environment uses headless OpenCV and mock readers. Install the full application dependencies separately for real inference. The workflow in `.github/workflows/tests.yml` runs on Windows and Ubuntu for pushes to main, pull requests and manual dispatch. It has read-only repository access and does not need account credentials, weights or sample videos.
+
+The smoke test copies Python sources and the dashboard theme into a temporary directory. It checks HTTP health and HTML, connects two independent Streamlit WebSocket sessions, verifies the administrator setup screen and opens another connection after closing both. It stops its own server on completion. This checks startup and connection handling, not browser layout, upload throughput or session recovery during inference. The protocol check uses the Streamlit version pinned in the CI requirements.
+
 ## 2. Automated Test Cases
 
 | Test File | Test Function | Verified Behaviour |
@@ -48,7 +63,7 @@ pytest -v
 ## 3. Observed Test Results
 
 - **Automated Unit, Pipeline & Dashboard Smoke Suite (`pytest -v`):**
-  - **71 / 71 tests passed** in Python 3.11.18 (`tests/test_database.py`, `tests/test_validation.py`, `tests/test_ocr.py`, `tests/test_event_processor.py`, `tests/test_pipeline.py`, `tests/test_dashboard.py`, `tests/test_stability.py`, `tests/test_visits.py`, `tests/test_access.py`).
+  - **75 / 75 tests passed** in Python 3.11.18 (`tests/test_database.py`, `tests/test_validation.py`, `tests/test_ocr.py`, `tests/test_event_processor.py`, `tests/test_pipeline.py`, `tests/test_dashboard.py`, `tests/test_stability.py`, `tests/test_visits.py`, `tests/test_access.py`).
 - **Live HTTP Health Probe (`streamlit run app.py`):**
   - Verified `/_stcore/health` returned HTTP `200 ok`.
 - **Missing-Model & Missing-Input CLI Guard (`main.py`):**
@@ -78,6 +93,7 @@ Run from the project root with the virtual environment active and the local mode
 
 ```powershell
 python evaluate.py --synthetic
+python evaluate.py --challenge
 python evaluate.py --manifest data/test_images/labels.json
 ```
 
@@ -111,3 +127,25 @@ Choose a new report filename for each run. This command cycles through complete 
 For tracking accuracy, use a much smaller skip. The default here reduces compute for resource testing and can miss movements between frames. This exercise does not cover browser reconnection, simultaneous users, webcam stability or unattended monitoring.
 
 A local replay alternated two 30 FPS clips for 64 passes at skip 30, covering 907.733 seconds of source footage in 268.0 seconds of processing. All 960 expected samples were processed. Peak sampled RSS reached 721.8 MB. Average post-release RSS was 547.5 MB across the first ten passes and 596.0 MB across the last ten. The run used the default detector size of 640 and no browser. The first clip produced no detections at this size. The workload tested repeated capture and release, not counting accuracy or a full session timeout.
+
+## 8. District digit review experiment
+
+The optional second pass reads a small digit region from the original crop when an Indian-format candidate is malformed and the components separate clearly. The reader may mistake a series letter for a second digit. Suggestions are saved as unverified review notes. They never replace the observed plate, affect votes or automatically confirm an event. A reviewer must check the original crop.
+
+| Synthetic set | Exact primary reads | Pending | Correct suggestions / suggestions made |
+|---|---:|---:|---:|
+| Original, 4 strings at 3 sizes | 3/12 | 9 | 8/8 |
+| Challenge, 8 other strings at 2 sizes | 7/16 | 9 | 9/9 |
+
+The challenge set uses a different OpenCV font and mild blur. Both sets were inspected during development. These are regression results on rendered plates, not independent validation. No labelled campus footage was used. One original crop lacked enough distinct components to attempt a second read.
+
+## 9. Optional responsive browser checks
+
+With the CI dependencies installed, add Playwright to the test environment and run from the repository root with Microsoft Edge installed.
+
+```powershell
+python -m pip install playwright==1.66.0
+python scripts/check_layout.py
+```
+
+The script creates a temporary app copy, a random demo credential and fictional readings. It tests administrator sign-in and checks eight page titles, Streamlit errors and main-area horizontal overflow at 1440 × 960 and 390 × 960. Inspect the PNG files under `data/processed/layout/` for visual issues. The local pass covered all 16 page and width combinations in headless Edge. Viewport resizing does not exercise touch controls or physical devices. Video inference and model files are outside this check.

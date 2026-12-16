@@ -76,3 +76,23 @@ def test_retry_uses_configured_threshold():
     result = recognize_plate_text(crop, reader, crop, retry_threshold=.6)
     assert result["raw_text"] == "OD02AB1238"
     assert reader.calls == 2
+
+
+def test_district_rescan_requires_complete_segmentation():
+    from unittest.mock import Mock
+    from ocr import district_suggestion
+
+    reader = Mock()
+    reader.recognize.return_value = ["02"]
+    crop = np.full((60, 220), 255, np.uint8)
+    for x in range(10, 210, 20):
+        crop[12:48, x:x+10] = 0
+    assert district_suggestion("ODOZAB1234", crop, reader) == "OD02AB1234"
+    assert district_suggestion("OD02AB1234", crop, reader) is None
+    assert district_suggestion("ODOZAB1234", crop, reader, "generic") is None
+    assert district_suggestion("ODOZAB1234", crop[:, :180], reader) is None
+    reader.recognize.assert_called_once()
+    reader.recognize.return_value = ["O2"]
+    assert district_suggestion("ODOZAB1234", crop, reader) is None
+    reader.recognize.return_value = ["3"]
+    assert district_suggestion("DLSCAF1234", crop, reader) == "DL3CAF1234"

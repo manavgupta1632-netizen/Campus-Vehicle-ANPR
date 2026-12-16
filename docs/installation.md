@@ -18,10 +18,11 @@ cd Campus-Vehicle-ANPR
 python -m venv venv
 venv\Scripts\activate
 pip install --upgrade pip
-pip install -r requirements.txt
+python -m pip install -r requirements.txt -c constraints-windows-py311.txt
+python -m pip check
 ```
 
-*(If using `uv` on Windows: `uv venv --python 3.11 venv` followed by `uv pip install --python venv\Scripts\python.exe --link-mode=copy -r requirements.txt`.)*
+The constraints file records package versions from the working Windows x64 Python 3.11 environment. It does not include weights or guarantee compatibility with other Python or GPU configurations. With uv, use `uv pip install --python venv\Scripts\python.exe --link-mode copy -r requirements.txt -c constraints-windows-py311.txt`.
 
 ### Linux / macOS
 

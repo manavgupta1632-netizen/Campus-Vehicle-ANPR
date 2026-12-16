@@ -71,6 +71,8 @@ def test_all_dashboard_pages_render_without_exception(tmp_path: Path, monkeypatc
     for page_name in PAGES:
         at.sidebar.radio[0].set_value(page_name).run()
         assert not at.exception, f"Page '{page_name}' raised exception: {at.exception}"
+        if page_name == "Administration":
+            assert {"Create operator", "Create verified backup"} <= {b.label for b in at.button}
 
 
 def test_empty_overview_actions_and_recording_time(tmp_path, monkeypatch):
@@ -116,3 +118,17 @@ def test_operator_review_and_logout(tmp_path, monkeypatch):
     assert "reviewer" in database.get_audit_history(event_id=eid)[0]["reviewer_note"]
     next(b for b in at.sidebar.button if b.label == "Sign out").click().run()
     assert not at.sidebar.radio and not at.exception
+
+
+def test_image_based_hint_takes_priority(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_PATH", tmp_path / "hints.db")
+    database.initialize_database()
+    note = "Unverified district re-read: DL3CAF1234"
+    database.save_vehicle_event("DLSCAF1234", "ENTRY", "ENTRY_GATE_1", .9, .9,
+                                review_status="pending", review_notes=note)
+    at = signed_in()
+    at.sidebar.radio[0].set_value("Manual Review Queue").run()
+    assert not at.exception
+    assert any(note in c.value for c in at.caption)
+    assert not any(e.label == "Possible character mix-ups" for e in at.expander)
+    assert at.text_input[0].value == "DLSCAF1234"

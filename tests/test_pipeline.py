@@ -191,3 +191,20 @@ def test_crossing_mode(tmp_path, monkeypatch, entry, positions, expected):
     rows = database.get_all_events(db_path=db)
     assert [r["event_type"] for r in rows] == expected
     assert all("Track 1" in r["review_notes"] for r in rows)
+
+
+def test_district_suggestion_preserves_pending_record(tmp_path, monkeypatch):
+    import video_processor as video
+
+    db = tmp_path / "suggestions.db"
+    pipeline = VideoPipeline(settings=config.RuntimeSettings(save_evidence_images=False),
+                             detector=_FakeYOLO(), ocr_reader=_FakeOCR(), db_path=db)
+    monkeypatch.setattr(video, "recognize_plate_text", lambda *a, **kw: dict(
+        raw_text="ODOZ AB1234", normalized_text="ODOZAB1234", ocr_confidence=.99))
+    monkeypatch.setattr(video, "district_suggestion", lambda *a: "OD02AB1234")
+    result = pipeline.process_frame(np.zeros((200, 400, 3), np.uint8), "ENTRY_GATE_1")
+    assert result.observations[0].suggestion == "OD02AB1234"
+    row, = database.get_pending_reviews(db)
+    assert row["plate_number"] == "ODOZAB1234"
+    assert row["raw_ocr_text"] == "ODOZ AB1234"
+    assert "Unverified district re-read: OD02AB1234" in row["review_notes"]

@@ -69,3 +69,12 @@ def test_detected_box_with_invalid_crop_is_ocr_miss():
     assert result["recall"] == 1
     assert result["exact_ocr_matched"] == 0
     assert result["review_rate"] is None
+
+
+def test_suggestions_do_not_inflate_ocr_accuracy():
+    reading = prediction("ODOZAB1234", status="pending")
+    reading.suggestion = "OD02AB1234"
+    result = metrics(score([LABEL], [reading]))
+    assert result["correct_district_suggestions"] == 1
+    assert result["exact_ocr_matched"] == result["exact_end_to_end"] == 0
+    assert result["review_rate"] == 1

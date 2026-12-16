@@ -11,10 +11,12 @@ from __future__ import annotations
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import cv2
 import numpy as np
 
 from detector import select_compute_device
-from utils import get_logger, get_process_memory_mb, normalize_plate_text
+from utils import (AUTO_CONFIRM_PREFIXES, INDIAN_STANDARD_PATTERN, get_logger,
+                   get_process_memory_mb, normalize_plate_text)
 
 logger = get_logger("ocr")
 _OCR_LOCK = threading.RLock()
@@ -201,3 +203,40 @@ def recognize_plate_text(
                 logger.warning("OCR comparison on original crop failed: %s", exc)
 
     return primary
+
+
+def district_suggestion(text, crop, reader, mode="indian"):
+    """Re-read only a malformed district field. Never change the primary result."""
+    if (mode != "indian" or not 7 <= len(text) <= 11 or text[:2] not in AUTO_CONFIRM_PREFIXES
+            or INDIAN_STANDARD_PATTERN.fullmatch(text) or not text[-4:].isdigit()
+            or not callable(getattr(reader, "recognize", None)) or crop is None or not crop.size):
+        return None
+    # A fourth character can be either the first series letter or a second digit.
+    # Prefer two digits for digit-like shapes, and leave confirmation to the reviewer.
+    length = 2 if len(text) >= 8 and text[3] in "0123456789OIZSB" else 1
+    end = 2 + length
+    if not INDIAN_STANDARD_PATTERN.fullmatch(text[:2] + "0" * length + text[end:]):
+        return None
+    try:
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+        h, w = gray.shape
+        mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+        stats = cv2.connectedComponentsWithStats(mask)[2][1:]
+        boxes = sorted((x, y, x + dx, y + dy) for x, y, dx, dy, _ in stats
+                       if .25 * h < dy < .84 * h and .01 * w < dx < .19 * w)
+        if len(boxes) != len(text) or any(a[2] > b[0] for a, b in zip(boxes, boxes[1:])):
+            return None
+        top, bottom = min(b[1] for b in boxes), max(b[3] for b in boxes)
+        if bottom - top > .85 * h:
+            return None
+        region = gray[top:bottom, boxes[2][0]:boxes[end - 1][2]]
+        width = max(1, round(region.shape[1] * 48 / region.shape[0]))
+        region = cv2.resize(region, (width, 48))
+        region = cv2.copyMakeBorder(region, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=255)
+        with _OCR_LOCK:
+            digits = "".join(reader.recognize(region, detail=0, allowlist="0123456789"))
+        if len(digits) == length and digits.isascii() and digits.isdigit():
+            return text[:2] + digits + text[end:]
+    except Exception:
+        logger.exception("Optional district re-read failed")
+    return None

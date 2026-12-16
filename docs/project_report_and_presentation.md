@@ -86,7 +86,7 @@ All modules were implemented independently in Python 3.11 inside `VechileMonitor
 See [`testing.md`](testing.md). All **26 automated pytest test cases** (covering SQLite operations, normalization & validation, mocked EasyOCR, event deduplication, OpenCV synthetic MP4 pipeline, missing-model error handling, and all 6 Streamlit dashboard pages via `AppTest`) passed on Python 3.11.18.
 
 ## 16. Results
-- The complete modular software application, SQLite database layer, automated test suite (71/71 passing), and 8-page Streamlit dashboard are implemented and verified.
+- The complete modular software application, SQLite database layer, automated test suite (75/75 passing), and 8-page Streamlit dashboard are implemented and verified.
 - Live end-to-end YOLO plate inference on real vehicle footage remains **pending installation of `models/license_plate_detector.pt` and authorized sample vehicle videos/images**.
 
 ## 17. Limitations
@@ -160,7 +160,7 @@ The prototype successfully demonstrates an end-to-end, modular ANPR and campus g
 
 ### Slide 9: Implementation & Verification Results
 - Modular 10-file Python codebase implemented and tested
-- **71 / 71** automated `pytest` tests passing (including Streamlit `AppTest` across all 8 pages)
+- **75 / 75** automated `pytest` tests passing (including Streamlit `AppTest` across all 8 pages)
 - Missing-model guard verified; real-footage accuracy metrics pending model download (`models/license_plate_detector.pt`)
 
 ### Slide 10: Future Scope & Conclusion

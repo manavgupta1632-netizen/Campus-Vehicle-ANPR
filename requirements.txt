@@ -8,6 +8,7 @@ numpy>=2.0.0,<3.0.0
 # Dashboard & Data Handling
 streamlit>=1.68.0
 psutil>=5.9
+altair>=5.4
 pandas>=2.2.0
 
 # Automated Testing

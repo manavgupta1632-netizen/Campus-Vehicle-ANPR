@@ -21,7 +21,7 @@ import config
 from detector import PlateDetection, detect_plates, draw_detections, load_detector
 from event_processor import EventDecision, EventProcessor, build_event_processor
 from image_processor import extract_and_preprocess_plate, save_plate_evidence
-from ocr import get_ocr_reader, recognize_plate_text
+from ocr import district_suggestion, get_ocr_reader, recognize_plate_text
 from utils import cleanup_old_evidence, get_logger, get_process_memory_mb, validate_input_extension
 
 logger = get_logger("video_processor")
@@ -45,6 +45,7 @@ class PlateObservation:
     observed_at: Optional[datetime] = None
     source_note: str = ""
     track_id: int = 0
+    suggestion: Optional[str] = None
 
 
 @dataclass
@@ -221,6 +222,13 @@ class VideoPipeline:
         self.next_id = 1
 
     def _save(self, item, camera, role, reason="", crossing_role=None):
+        note = item.source_note
+        if item.decision.validation.needs_manual_review:
+            item.suggestion = district_suggestion(item.normalized_text, item.original_crop,
+                                                  self.ocr_reader, self.settings.plate_validation_mode)
+            if item.suggestion:
+                note = f"{note}; Unverified district re-read: {item.suggestion}".lstrip("; ")
+
         def evidence():
             return save_plate_evidence(item.original_crop, plate_text=item.normalized_text or "UNREADABLE",
                                        camera_id=camera)
@@ -228,7 +236,7 @@ class VideoPipeline:
         return self.event_processor.process_observation(
             raw_text=item.raw_text, detection_confidence=item.detection.detection_confidence,
             ocr_confidence=item.ocr_confidence, camera_id=camera, fallback_event_type=role,
-            crossing_role=crossing_role, observation_time=item.observed_at, review_reason=reason, source_note=item.source_note,
+            crossing_role=crossing_role, observation_time=item.observed_at, review_reason=reason, source_note=note,
             evidence_factory=evidence if self.settings.save_evidence_images and item.original_crop is not None else None,
         )
 
