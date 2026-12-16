@@ -307,34 +307,34 @@ class VideoPipeline:
         saved_events_count = 0
         stream_start = time.perf_counter()
 
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-        video_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-        raw_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        total_frames: Optional[int] = raw_total if (not isinstance(source, int) and raw_total > 0) else None
-
-        size_mb: Optional[float] = None
-        if not isinstance(source, int):
-            try:
-                size_mb = round(Path(source).stat().st_size / (1024.0 * 1024.0), 2)
-            except OSError:
-                size_mb = None
-
-        logger.info(
-            "Video processing started | source=%s | size_mb=%s | resolution=%dx%d | "
-            "video_fps=%.2f | total_frames=%s | frame_skip=%d | camera=%s | rss_mb=%s",
-            source,
-            size_mb,
-            width,
-            height,
-            video_fps,
-            total_frames,
-            skip,
-            camera_id,
-            get_process_memory_mb(),
-        )
-
         try:
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            video_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            raw_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            total_frames: Optional[int] = raw_total if (not isinstance(source, int) and raw_total > 0) else None
+
+            size_mb: Optional[float] = None
+            if not isinstance(source, int):
+                try:
+                    size_mb = round(Path(source).stat().st_size / (1024.0 * 1024.0), 2)
+                except OSError:
+                    size_mb = None
+
+            logger.info(
+                "Video processing started | source=%s | size_mb=%s | resolution=%dx%d | "
+                "video_fps=%.2f | total_frames=%s | frame_skip=%d | camera=%s | rss_mb=%s",
+                source,
+                size_mb,
+                width,
+                height,
+                video_fps,
+                total_frames,
+                skip,
+                camera_id,
+                get_process_memory_mb(),
+            )
+
             while True:
                 if stop_event is not None and stop_event.is_set():
                     logger.info("Video processing cancelled by operator at frame %d.", frame_idx)

@@ -24,12 +24,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import cv2
 import pandas as pd
 import streamlit as st
-from PIL import Image
+
 
 import config
 import database
-from detector import ModelNotFoundError, get_model_status, load_detector
-from ocr import OCRError, get_ocr_reader
+from detector import get_model_status, load_detector
+from ocr import get_ocr_reader
 from utils import get_logger, normalize_plate_text
 from video_processor import VideoInputError, VideoPipeline
 
@@ -333,8 +333,11 @@ class VideoWorkerJob:
         frame_skip: int,
     ) -> None:
         """Launch video processing in a daemon worker thread."""
-        self.started_at = time.perf_counter()
-        self.status = "running"
+        with self.lock:
+            if self.status != "idle":
+                raise RuntimeError("This job has already started.")
+            self.started_at = time.perf_counter()
+            self.status = "running"
 
         def _worker() -> None:
             try:
@@ -356,13 +359,17 @@ class VideoWorkerJob:
                     should_update_display = (
                         self.analyzed_frames == 0
                         or ((self.analyzed_frames + 1) % max(1, self.display_interval) == 0)
-                        or obs_count > 0
                     )
 
                     rgb_snapshot = None
                     obs_snapshots: Optional[List[Dict[str, Any]]] = None
                     if should_update_display:
-                        rgb_snapshot = cv2.cvtColor(result.annotated_frame, cv2.COLOR_BGR2RGB)
+                        preview = result.annotated_frame
+                        h, w = preview.shape[:2]
+                        scale = min(960 / w, 540 / h)
+                        if scale < 1:
+                            preview = cv2.resize(preview, (max(1, round(w * scale)), max(1, round(h * scale))))
+                        rgb_snapshot = cv2.cvtColor(preview, cv2.COLOR_BGR2RGB)
                         obs_snapshots = []
                         for o in result.observations:
                             orig_rgb = (
@@ -557,6 +564,45 @@ def _render_observation_details(observations: List[Any], fps: float) -> None:
                 st.caption(obs.decision.reason)
 
 
+def _render_job(job: VideoWorkerJob, polling: bool = False) -> None:
+    data = job.snapshot()
+    status = data["status"]
+    if polling and status != "running":
+        st.rerun()
+    st.write(f"{job.camera_id} / {job.event_role} / {status.capitalize()}")
+    if status == "running":
+        st.button("Stop Processing", on_click=job.request_stop, disabled=job.stop_event.is_set())
+        if job.stop_event.is_set():
+            st.caption("Stopping after the current frame...")
+    elif status == "error":
+        st.error(data["error_message"])
+
+    total = data["total_frames"]
+    if total:
+        fraction = min(1.0, data["current_frame_index"] / total)
+        st.progress(1.0 if status == "completed" else fraction, text=f"Source frame {data['current_frame_index'] + 1} of {total}")
+    for row in (
+        [("FPS", f"{data['fps']:.1f}"), ("YOLO (ms)", round(data["yolo_ms"])),
+         ("OCR (ms)", round(data["ocr_ms"])), ("Elapsed (s)", data["elapsed_s"])],
+        [("Analyzed", data["analyzed_frames"]), ("Plates", data["plates_detected"]),
+         ("Events saved", data["saved_events"]), ("Pending review", data["pending_reviews"])],
+    ):
+        for column, (label, value) in zip(st.columns(4), row):
+            column.metric(label, value)
+    if data["latest_frame_rgb"] is not None:
+        st.image(data["latest_frame_rgb"], caption=data["latest_frame_caption"])
+    for obs in data["latest_observations"]:
+        st.write(f"{obs['normalized_text']} / OCR {obs['ocr_conf']:.0%} / {obs['reason']}")
+        for col, key in zip(st.columns(2), ("orig_rgb", "prep_img")):
+            if obs[key] is not None:
+                col.image(obs[key])
+
+
+@st.fragment(run_every=0.5)
+def _poll_job(job: VideoWorkerJob) -> None:
+    _render_job(job, polling=True)
+
+
 def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
     st.subheader("Live / Offline Video & Image Monitor")
 
@@ -589,7 +635,7 @@ def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
     frame_skip = st.slider(
         "Frame Skipping (process every Nth frame in video/webcam)",
         min_value=1,
-        max_value=15,
+        max_value=30,
         value=int(settings.frame_skip),
     )
 
@@ -601,19 +647,16 @@ def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
     if input_mode == "Upload Image":
         uploaded_image = st.file_uploader(
             "Upload vehicle image (JPG, JPEG, PNG)",
+            max_upload_size=settings.max_upload_mb,
             type=["jpg", "jpeg", "png"],
         )
-        if uploaded_image is not None:
-            preview_img = Image.open(uploaded_image)
-            st.image(preview_img, caption="Selected Input Image", use_container_width=True)
-
     elif input_mode == "Upload Video":
         uploaded_video = st.file_uploader(
             "Upload recorded vehicle video (MP4)",
+            max_upload_size=settings.max_upload_mb,
             type=["mp4"],
         )
-        if uploaded_video is not None:
-            st.video(uploaded_video)
+
 
     elif input_mode == "Sample Video":
         sample_files = sorted(config.SAMPLE_VIDEOS_DIRECTORY.glob("*.mp4"))
@@ -625,140 +668,59 @@ def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
         else:
             selected_name = st.selectbox("Select Sample Video", [f.name for f in sample_files])
             selected_sample_video = config.SAMPLE_VIDEOS_DIRECTORY / selected_name
-            st.video(str(selected_sample_video))
+
 
     else:
         webcam_index = int(st.number_input("Webcam Device Index", min_value=0, max_value=5, value=0))
         st.caption("Webcam capture is optional and only starts when you click Start Processing.")
 
-    btn_col1, btn_col2 = st.columns(2)
-    with btn_col1:
-        start_clicked = st.button("Start Processing", type="primary", use_container_width=True)
-    with btn_col2:
-        stop_clicked = st.button("Stop Processing", use_container_width=True)
-
-    if stop_clicked:
-        st.session_state["stop_video_processing"] = True
-        st.warning("Processing stopped by operator.")
-
-    if not start_clicked:
+    job = st.session_state.get("video_job")
+    running = job is not None and job.snapshot()["status"] == "running"
+    start = st.button("Start Processing", type="primary", disabled=running)
+    if running:
+        _poll_job(job)
+        return
+    if not start:
+        if job:
+            _render_job(job)
         return
 
-    st.session_state["stop_video_processing"] = False
-
+    st.session_state.pop("video_job", None)
+    tmp_path = None
     try:
-        detector = _get_cached_detector(str(settings.resolved_model_path()))
-        ocr_reader = _get_cached_ocr()
-    except ModelNotFoundError as exc:
-        st.error(str(exc))
-        return
-    except OCRError as exc:
-        st.error(f"EasyOCR initialization error: {exc}")
-        return
-    except Exception as exc:
-        st.error(f"Model initialization error: {exc}")
-        return
-
-    # Update effective role map for this run without mutating saved defaults unless saved in Settings
-    run_settings = config.RuntimeSettings(**vars(settings))
-    run_settings.camera_roles = dict(settings.camera_roles)
-    run_settings.camera_roles[selected_camera] = role_override
-    run_settings.frame_skip = frame_skip
-
-    pipeline = VideoPipeline(
-        settings=run_settings,
-        detector=detector,
-        ocr_reader=ocr_reader,
-    )
-
-    if input_mode == "Upload Image":
-        if uploaded_image is None:
-            st.warning("Please upload a JPG, JPEG, or PNG image first.")
+        if input_mode == "Upload Image":
+            tmp_path = save_uploaded_file_safely(uploaded_image, config.SUPPORTED_IMAGE_EXTENSIONS, settings.max_upload_mb)
+        elif input_mode == "Upload Video":
+            tmp_path = save_uploaded_file_safely(uploaded_video, config.SUPPORTED_VIDEO_EXTENSIONS, settings.max_upload_mb)
+        elif input_mode == "Sample Video" and selected_sample_video is None:
             return
-        with tempfile.NamedTemporaryFile(delete=False, suffix=Path(uploaded_image.name).suffix) as tmp:
-            tmp.write(uploaded_image.getvalue())
-            tmp_path = Path(tmp.name)
-        try:
-            with st.spinner("Running YOLO license plate detection and EasyOCR..."):
-                result = pipeline.process_image_file(
-                    tmp_path,
-                    camera_id=selected_camera,
-                    fallback_event_type=role_override,
-                )
-            annotated_rgb = cv2.cvtColor(result.annotated_frame, cv2.COLOR_BGR2RGB)
-            st.image(annotated_rgb, caption="Annotated Detection Result", use_container_width=True)
+
+        run_settings = config.RuntimeSettings(**vars(settings))
+        run_settings.camera_roles = {**settings.camera_roles, selected_camera: role_override}
+        run_settings.frame_skip = frame_skip
+        with st.spinner("Preparing detector and OCR..."):
+            pipeline = VideoPipeline(
+                settings=run_settings,
+                detector=_get_cached_detector(str(settings.resolved_model_path())),
+                ocr_reader=_get_cached_ocr(),
+            )
+        if input_mode == "Upload Image":
+            result = pipeline.process_image_file(tmp_path, camera_id=selected_camera, fallback_event_type=role_override)
+            st.image(result.annotated_frame, channels="BGR", caption="Annotated Detection Result")
             _render_observation_details(result.observations, fps=result.fps)
-        except (VideoInputError, Exception) as exc:
-            st.error(f"Image processing error: {exc}")
-        finally:
-            tmp_path.unlink(missing_ok=True)
-        return
-
-    # Video or Webcam stream processing
-    video_source: Any = None
-    temp_video_path: Optional[Path] = None
-
-    if input_mode == "Upload Video":
-        if uploaded_video is None:
-            st.warning("Please upload an MP4 video file first.")
             return
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp:
-            tmp.write(uploaded_video.getvalue())
-            temp_video_path = Path(tmp.name)
-        video_source = temp_video_path
-    elif input_mode == "Sample Video":
-        if selected_sample_video is None:
-            st.warning("No sample video is selected.")
-            return
-        video_source = selected_sample_video
-    else:
-        video_source = webcam_index
 
-    frame_placeholder = st.empty()
-    status_placeholder = st.empty()
-    details_placeholder = st.empty()
-
-    processed_frames = 0
-    saved_events = 0
-    try:
-        for result in pipeline.stream_video(
-            video_source,
-            camera_id=selected_camera,
-            fallback_event_type=role_override,
-            frame_skip=frame_skip,
-        ):
-            if st.session_state.get("stop_video_processing"):
-                break
-
-            processed_frames += 1
-            for obs in result.observations:
-                if obs.decision.action == "saved":
-                    saved_events += 1
-
-            rgb_frame = cv2.cvtColor(result.annotated_frame, cv2.COLOR_BGR2RGB)
-            frame_placeholder.image(
-                rgb_frame,
-                caption=f"Frame #{result.frame_index} | {result.fps:.1f} FPS",
-                use_container_width=True,
-            )
-            status_placeholder.info(
-                f"Source: `{selected_camera}` ({role_override}) | "
-                f"Analyzed Frames: **{processed_frames}** | "
-                f"Saved Events: **{saved_events}** | "
-                f"Speed: **{result.fps:.2f} FPS**"
-            )
-            if result.observations:
-                with details_placeholder.container():
-                    _render_observation_details(result.observations, fps=result.fps)
-        st.success(f"Completed processing ({processed_frames} frames analyzed, {saved_events} events saved).")
-    except VideoInputError as exc:
-        st.error(str(exc))
+        job = VideoWorkerJob(selected_camera, role_override, settings.display_update_interval, tmp_path)
+        job.start(pipeline, tmp_path or selected_sample_video or webcam_index, frame_skip)
+        tmp_path = None  # Worker owns the upload until capture is released.
+        st.session_state["video_job"] = job
+        st.rerun()
     except Exception as exc:
-        logger.exception("Video stream error: %s", exc)
-        st.error(f"Video processing error: {exc}")
+        logger.exception("Monitor processing failed")
+        st.error(str(exc))
     finally:
-        if temp_video_path is not None:
-            temp_video_path.unlink(missing_ok=True)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _render_vehicle_search_page() -> None:
@@ -965,9 +927,12 @@ def _render_settings_page(settings: config.RuntimeSettings) -> None:
                 value=int(settings.frame_skip),
             )
 
-        st.markdown("#### Image Preprocessing & Evidence Storage")
+        st.markdown("#### Processing, Uploads & Evidence Storage")
         p1, p2, p3 = st.columns(3)
         with p1:
+            interval = st.number_input("Preview every N analyzed frames", 1, value=settings.display_update_interval)
+            image_size = st.number_input("YOLO image size (pixels)", 160, value=settings.yolo_image_size, step=32)
+            upload_mb = st.number_input("Maximum upload (MB)", 1, value=settings.max_upload_mb)
             prep_gray = st.checkbox("Convert Crop to Grayscale", value=settings.preprocessing.convert_grayscale)
             prep_resize = st.checkbox("Upscale Small Crops", value=settings.preprocessing.resize_enabled)
         with p2:
@@ -1007,6 +972,9 @@ def _render_settings_page(settings: config.RuntimeSettings) -> None:
                 ocr_confidence=float(ocr_conf),
                 duplicate_cooldown_seconds=int(cooldown_sec),
                 frame_skip=int(frame_skip_val),
+                display_update_interval=interval,
+                yolo_image_size=image_size,
+                max_upload_mb=upload_mb,
                 save_evidence_images=bool(save_evidence),
                 evidence_retention_days=int(retention_days),
                 plate_validation_mode=validation_mode,
