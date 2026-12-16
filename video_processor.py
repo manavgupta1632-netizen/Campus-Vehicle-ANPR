@@ -6,9 +6,11 @@ and SQLite persistence.
 
 from __future__ import annotations
 
+from collections import Counter
+from datetime import datetime, timedelta
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
@@ -40,6 +42,9 @@ class PlateObservation:
     normalized_text: str
     ocr_confidence: float
     decision: EventDecision
+    observed_at: Optional[datetime] = None
+    source_note: str = ""
+    track_id: int = 0
 
 
 @dataclass
@@ -55,6 +60,7 @@ class FrameProcessingResult:
     fps: float = 0.0
     skipped: bool = False
     total_frames: Optional[int] = None
+    detection_count: int = 0
 
 
 def load_image_file(image_path: Path | str) -> np.ndarray:
@@ -119,6 +125,76 @@ def _compute_iou(box_a: Tuple[int, int, int, int], box_b: Tuple[int, int, int, i
     return inter_area / float(area_a + area_b - inter_area)
 
 
+@dataclass(frozen=True)
+class CrossingLine:
+    entry: str
+    percent: int = 75
+
+    def __post_init__(self):
+        if self.entry not in ("down", "up", "left", "right") or not 5 <= self.percent <= 95:
+            raise ValueError("Choose an entry direction and a line position from 5 to 95 percent.")
+
+    def side(self, bbox, shape):
+        axis = 0 if self.entry in ("left", "right") else 1
+        center = (bbox[axis] + bbox[axis + 2]) / 2
+        delta = center / shape[1 - axis] - self.percent / 100
+        if abs(delta) <= 0.015:
+            return 0
+        return 1 if (delta > 0) == (self.entry in ("right", "down")) else -1
+
+    def draw(self, frame):
+        h, w = frame.shape[:2]
+        x, y = int(w * self.percent / 100), int(h * self.percent / 100)
+        horizontal = self.entry in ("down", "up")
+        start, end = ((0, y), (w, y)) if horizontal else ((x, 0), (x, h))
+        cv2.line(frame, start, end, (80, 240, 245), 3)
+        cv2.putText(frame, f"ENTRY: {self.entry.upper()}", (12, 32),
+                    cv2.FONT_HERSHEY_SIMPLEX, .8, (80, 240, 245), 2, cv2.LINE_AA)
+
+
+@dataclass(eq=False)
+class PlateTrack:
+    bbox: tuple
+    samples: list = field(default_factory=list)
+    missed: int = 0
+    committed: bool = False
+    age: int = 0
+
+    track_id: int = 0
+    last_side: int = 0
+    crossed: str = ""
+    velocity: tuple = (0.0, 0.0)
+
+    def affinity(self, box):
+        """Compare observed center with predicted motion in units of plate width."""
+        x, y, r, b = self.bbox
+        left, top, right, bottom = box
+        width = max(1, r - x)
+        ratio = (right - left) / width
+        if not 0.55 <= ratio <= 1.8:
+            return 0
+        dx = (left + right - x - r) / 2
+        dy = (top + bottom - y - b) / 2
+        vx, vy = self.velocity
+        distance = np.hypot(dx - vx * self.missed, dy - vy * self.missed) / width
+        return max(_compute_iou(self.bbox, box), 1 - distance - abs(1 - ratio) * 0.25)
+
+    def update(self, box):
+        self.velocity = tuple(
+            (box[i] + box[i+2] - self.bbox[i] - self.bbox[i+2]) / (2 * self.missed)
+            for i in (0, 1)
+        )
+        self.bbox = box
+        self.missed = 0
+
+    def vote(self):
+        counts = Counter(item.normalized_text for item in self.samples if item.normalized_text)
+        best = max(self.samples, key=lambda item: (
+            counts[item.normalized_text], item.ocr_confidence, item.detection.detection_confidence
+        ))
+        return best, counts[best.normalized_text] * 2 > len(self.samples) and len(self.samples) >= 2
+
+
 class VideoPipeline:
     """
     Reusable ANPR pipeline connecting YOLO detection, OpenCV cropping/preprocessing,
@@ -132,13 +208,50 @@ class VideoPipeline:
         ocr_reader: Any = None,
         event_processor: Optional[EventProcessor] = None,
         db_path: Optional[Path] = None,
+        crossing_line: Optional[CrossingLine] = None,
     ) -> None:
         self.settings = settings or config.load_runtime_settings()
         self.db_path = db_path
         self.detector = detector
         self.ocr_reader = ocr_reader
         self.event_processor = event_processor or build_event_processor(self.settings, db_path=db_path)
-        self._last_plate_cache: List[Tuple[Tuple[int, int, int, int], str, float]] = []
+        self.tracks: list[PlateTrack] = []
+        self.crossing_line = crossing_line
+        self.next_id = 1
+
+    def _save(self, item, camera, role, reason="", crossing_role=None):
+        def evidence():
+            return save_plate_evidence(item.original_crop, plate_text=item.normalized_text or "UNREADABLE",
+                                       camera_id=camera)
+
+        return self.event_processor.process_observation(
+            raw_text=item.raw_text, detection_confidence=item.detection.detection_confidence,
+            ocr_confidence=item.ocr_confidence, camera_id=camera, fallback_event_type=role,
+            crossing_role=crossing_role, observation_time=item.observed_at, review_reason=reason, source_note=item.source_note,
+            evidence_factory=evidence if self.settings.save_evidence_images and item.original_crop is not None else None,
+        )
+
+    def _finish_track(self, track, camera, role, crossing=None):
+        best, consensus = track.vote()
+        reason = "" if consensus else "No multi-frame majority. Verify the plate."
+        support = sum(
+            sample.normalized_text == best.normalized_text
+            and not sample.decision.validation.needs_manual_review
+            for sample in track.samples
+        )
+        if consensus and not best.decision.validation.needs_manual_review and support < 2:
+            reason = "Only one matching frame passed confidence and format checks."
+        votes = Counter(sample.normalized_text or "UNREADABLE" for sample in track.samples)
+        summary = ", ".join(f"{plate} × {n}" for plate, n in votes.most_common())
+        best = replace(best, source_note=f"{best.source_note} · Frame votes: {summary}".strip(" ·"))
+        if crossing is not None:
+            best = replace(best, observed_at=crossing.observed_at,
+                           source_note=f"Crossing {crossing.source_note}; evidence {best.source_note}")
+        best = replace(best, source_note=f"Track {track.track_id}; {best.source_note}")
+        decision = self._save(best, camera, role, reason, track.crossed or None)
+        track.committed = True
+        track.samples = [best]
+        return replace(best, decision=decision)
 
     def ensure_models_loaded(self) -> None:
         """Load YOLO plate detector and EasyOCR reader once if not already injected."""
@@ -154,6 +267,9 @@ class VideoPipeline:
         frame_index: int = 0,
         fallback_event_type: Optional[str] = None,
         reuse_recent_bbox_ocr: bool = False,
+        finish: bool = False,
+        observed_at: Optional[datetime] = None,
+        source_note: str = "",
     ) -> FrameProcessingResult:
         """Run the full ANPR pipeline on a single BGR frame."""
         if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
@@ -173,40 +289,60 @@ class VideoPipeline:
 
         observations: List[PlateObservation] = []
         plate_labels: List[Optional[str]] = []
-        new_cache: List[Tuple[Tuple[int, int, int, int], str, float]] = []
+        available = list(self.tracks) if reuse_recent_bbox_ocr else []
+        for track in available:
+            track.missed += 1
         ocr_elapsed_s = 0.0
 
-        for det in detections:
+        # Give the strongest pairs priority across the frame, independent of YOLO order.
+        matches = {}
+        pairs = [(t.affinity(d.bbox), i, t) for i, d in enumerate(detections) for t in available]
+        for score, i, candidate in sorted(pairs, key=lambda pair: -pair[0]):
+            if score >= .25 and i not in matches and candidate in available:
+                matches[i] = candidate
+                available.remove(candidate)
+
+        for index, det in enumerate(detections):
             crop_result = extract_and_preprocess_plate(
                 frame,
                 det.bbox,
                 prep_config=self.settings.preprocessing,
             )
             if not crop_result.is_valid or crop_result.preprocessed_crop is None:
+                if index in matches:
+                    available.append(matches[index])
                 logger.warning("Skipping invalid plate crop at bbox=%s: %s", det.bbox, crop_result.error)
                 plate_labels.append(None)
                 continue
 
-            # Optional optimization for video: reuse recent OCR when bbox is nearly stationary
-            cached_hit: Optional[Tuple[str, float]] = None
-            if reuse_recent_bbox_ocr and self._last_plate_cache:
-                for prev_bbox, prev_text, prev_conf in self._last_plate_cache:
-                    if prev_text and _compute_iou(det.bbox, prev_bbox) >= 0.85:
-                        cached_hit = (prev_text, prev_conf)
-                        break
+            track = None
+            if reuse_recent_bbox_ocr:
+                track = matches.get(index)
+                if track is None:
+                    track = PlateTrack(det.bbox, track_id=self.next_id)
+                    self.next_id += 1
+                    self.tracks.append(track)
+                else:
+                    track.update(det.bbox)
+                track.age += 1
+                if self.crossing_line and not track.committed:
+                    side = self.crossing_line.side(det.bbox, frame.shape)
+                    if side and track.last_side == -side:
+                        track.crossed = "ENTRY" if side == 1 else "EXIT"
+                    if side:
+                        track.last_side = side
 
-            if cached_hit is not None:
-                ocr_res = {
-                    "raw_text": cached_hit[0],
-                    "normalized_text": cached_hit[0],
-                    "ocr_confidence": cached_hit[1],
-                }
+            prefix = f"#{track.track_id} {track.crossed} " if track else ""
+            if track and track.committed and (self.crossing_line or track.age % 4):
+                plate_labels.append(prefix + (track.samples[0].normalized_text or "UNREADABLE"))
+                continue
             else:
                 t_ocr_start = time.perf_counter()
                 ocr_res = recognize_plate_text(
                     crop_result.preprocessed_crop,
                     reader=self.ocr_reader,
                     original_crop=crop_result.original_crop,
+                    retry_threshold=self.settings.ocr_confidence,
                 )
                 ocr_elapsed_s += time.perf_counter() - t_ocr_start
 
@@ -214,43 +350,45 @@ class VideoPipeline:
             normalized_text = str(ocr_res.get("normalized_text", ""))
             ocr_conf = float(ocr_res.get("ocr_confidence", 0.0))
 
-            if normalized_text:
-                new_cache.append((det.bbox, normalized_text, ocr_conf))
-
-            evidence_path: Optional[str] = None
-            if self.settings.save_evidence_images and crop_result.original_crop is not None:
-                evidence_path = save_plate_evidence(
-                    crop_result.original_crop,
-                    plate_text=normalized_text or "UNREADABLE",
-                    camera_id=camera_id,
-                )
-
-            decision = self.event_processor.process_observation(
-                raw_text=raw_text,
-                detection_confidence=det.detection_confidence,
-                ocr_confidence=ocr_conf,
-                camera_id=camera_id,
-                evidence_path=evidence_path,
-                fallback_event_type=fallback_event_type,
+            preview = self.event_processor.process_observation(
+                raw_text, det.detection_confidence, ocr_conf, camera_id,
+                fallback_event_type=fallback_event_type, preview=True,
             )
+            item = PlateObservation(det, crop_result.original_crop, crop_result.preprocessed_crop,
+                                    raw_text, normalized_text, ocr_conf, preview, observed_at, source_note)
+            item.track_id = track.track_id if track else 0
+            if track is None:
+                item.decision = self._save(item, camera_id, fallback_event_type)
+            elif self.crossing_line:
+                track.samples.append(item)
+                track.samples = track.samples[-5:]
+                if track.crossed:
+                    item = self._finish_track(track, camera_id, fallback_event_type, crossing=item)
+            elif track.committed:
+                # Require two matching fresh reads before replacing a stationary plate.
+                if normalized_text and normalized_text != track.samples[0].normalized_text:
+                    if len(track.samples) > 1 and track.samples[-1].normalized_text == normalized_text:
+                        track.samples = [track.samples[-1], item]
+                        item = self._finish_track(track, camera_id, fallback_event_type)
+                    else:
+                        track.samples = [track.samples[0], item]
+                else:
+                    track.samples = track.samples[:1]
+            else:
+                track.samples.append(item)
+                if finish or len(track.samples) >= 5 or (len(track.samples) >= 3 and track.vote()[1]):
+                    item = self._finish_track(track, camera_id, fallback_event_type)
+            observations.append(item)
+            plate_labels.append(prefix + (item.normalized_text or "UNREADABLE"))
 
-            observations.append(
-                PlateObservation(
-                    detection=det,
-                    original_crop=crop_result.original_crop,
-                    preprocessed_crop=crop_result.preprocessed_crop,
-                    raw_text=raw_text,
-                    normalized_text=normalized_text,
-                    ocr_confidence=ocr_conf,
-                    decision=decision,
-                )
-            )
-            plate_labels.append(normalized_text if normalized_text else "UNREADABLE")
-
-        if reuse_recent_bbox_ocr:
-            self._last_plate_cache = new_cache
+        for track in available:
+            if not self.crossing_line and (finish or track.missed > 2) and not track.committed:
+                observations.append(self._finish_track(track, camera_id, fallback_event_type))
+        self.tracks = [] if finish else [t for t in self.tracks if t.missed <= 2]
 
         annotated = draw_detections(frame, detections, plate_labels=plate_labels)
+        if self.crossing_line and reuse_recent_bbox_ocr:
+            self.crossing_line.draw(annotated)
         elapsed_s = max(1e-6, time.perf_counter() - start_time)
         processing_ms = round(elapsed_s * 1000.0, 2)
         ocr_ms = round(ocr_elapsed_s * 1000.0, 2)
@@ -265,6 +403,7 @@ class VideoPipeline:
             ocr_ms=ocr_ms,
             fps=fps,
             skipped=False,
+            detection_count=len(detections),
         )
 
     def process_image_file(
@@ -292,6 +431,7 @@ class VideoPipeline:
         frame_skip: Optional[int] = None,
         stop_event: Optional[threading.Event] = None,
         max_frames: Optional[int] = None,
+        recording_start: Optional[datetime] = None,
     ) -> Generator[FrameProcessingResult, None, None]:
         """
         Process a recorded MP4 video or webcam stream frame by frame, yielding
@@ -301,6 +441,8 @@ class VideoPipeline:
         self.ensure_models_loaded()
         skip = max(1, int(frame_skip if frame_skip is not None else self.settings.frame_skip))
 
+        self.tracks.clear()
+        self.next_id = 1
         cap = open_video_capture(source)
         frame_idx = 0
         processed_count = 0
@@ -359,12 +501,27 @@ class VideoPipeline:
                     logger.warning("Failed to retrieve frame %d; ending stream.", frame_idx)
                     break
 
+                offset = frame_idx / video_fps if video_fps > 0 else None
+                timestamp = None
+                note = ""
+                if not isinstance(source, int):
+                    note = f"Video frame {frame_idx}"
+                    if offset is not None:
+                        note += f" (+{offset:.3f}s)"
+                        if recording_start is not None:
+                            timestamp = recording_start.astimezone() + timedelta(seconds=offset)
+                    if timestamp is None:
+                        note += " · processing time"
                 result = self.process_frame(
                     frame,
                     camera_id=camera_id,
                     frame_index=frame_idx,
                     fallback_event_type=fallback_event_type,
                     reuse_recent_bbox_ocr=True,
+                    observed_at=timestamp or datetime.now().astimezone(),
+                    source_note=note,
+                    finish=bool((total_frames and frame_idx + skip >= total_frames)
+                                or (max_frames and processed_count + 1 >= max_frames)),
                 )
                 result.total_frames = total_frames
 
@@ -379,7 +536,7 @@ class VideoPipeline:
                     result.yolo_ms,
                     result.ocr_ms,
                     result.processing_ms,
-                    len(result.observations),
+                    result.detection_count,
                     frame_saved,
                     get_process_memory_mb(),
                 )
@@ -396,6 +553,7 @@ class VideoPipeline:
             logger.exception("Unexpected error during video stream processing at frame %d: %s", frame_idx, exc)
             raise
         finally:
+            self.tracks.clear()
             cap.release()
             total_elapsed = max(1e-6, time.perf_counter() - stream_start)
             avg_fps = round(processed_count / total_elapsed, 2) if processed_count > 0 else 0.0

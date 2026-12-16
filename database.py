@@ -310,6 +310,19 @@ def get_all_events(
     return _rows_to_dicts(rows)
 
 
+def last_matching_time(plate: str, role: str, camera: str, at: str, db_path=None):
+    """Find the previous exact observation, including when replaying older footage."""
+    initialize_database(db_path)
+    with get_connection(db_path) as conn:
+        row = conn.execute("""
+            SELECT event_time FROM vehicle_events
+            WHERE plate_number = ? AND event_type = ? AND camera_id = ?
+              AND review_status != 'rejected' AND julianday(event_time) <= julianday(?)
+            ORDER BY julianday(event_time) DESC, event_id DESC LIMIT 1
+        """, (plate, role, camera, at)).fetchone()
+    return row["event_time"] if row else None
+
+
 def get_vehicle_history(plate_number: str, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
     """Retrieve complete chronological event history (newest first) for an exact normalized plate."""
     initialize_database(db_path)
@@ -395,9 +408,9 @@ def get_event_statistics(db_path: Optional[Path] = None) -> Dict[str, Any]:
             """
             SELECT
                 COUNT(*) AS total_events,
-                SUM(CASE WHEN event_type = 'ENTRY' AND review_status != 'rejected' THEN 1 ELSE 0 END) AS total_entries,
-                SUM(CASE WHEN event_type = 'EXIT' AND review_status != 'rejected' THEN 1 ELSE 0 END) AS total_exits,
-                COUNT(DISTINCT CASE WHEN review_status != 'rejected' THEN plate_number END) AS unique_plates,
+                SUM(CASE WHEN event_type = 'ENTRY' AND review_status = 'confirmed' THEN 1 ELSE 0 END) AS total_entries,
+                SUM(CASE WHEN event_type = 'EXIT' AND review_status = 'confirmed' THEN 1 ELSE 0 END) AS total_exits,
+                COUNT(DISTINCT CASE WHEN review_status = 'confirmed' THEN plate_number END) AS unique_plates,
                 SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END) AS pending_reviews,
                 SUM(CASE WHEN review_status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed_events,
                 SUM(CASE WHEN review_status = 'rejected' THEN 1 ELSE 0 END) AS rejected_events
@@ -409,8 +422,8 @@ def get_event_statistics(db_path: Optional[Path] = None) -> Dict[str, Any]:
             """
             SELECT
                 substr(event_time, 1, 10) AS event_date,
-                SUM(CASE WHEN event_type = 'ENTRY' AND review_status != 'rejected' THEN 1 ELSE 0 END) AS entries,
-                SUM(CASE WHEN event_type = 'EXIT' AND review_status != 'rejected' THEN 1 ELSE 0 END) AS exits
+                SUM(CASE WHEN event_type = 'ENTRY' AND review_status = 'confirmed' THEN 1 ELSE 0 END) AS entries,
+                SUM(CASE WHEN event_type = 'EXIT' AND review_status = 'confirmed' THEN 1 ELSE 0 END) AS exits
             FROM vehicle_events
             GROUP BY substr(event_time, 1, 10)
             ORDER BY event_date ASC;
@@ -429,7 +442,7 @@ def get_event_statistics(db_path: Optional[Path] = None) -> Dict[str, Any]:
             """
         ).fetchall()
 
-        # Count vehicles whose latest non-rejected event is ENTRY (unresolved exit)
+        # Count vehicles whose latest confirmed event is ENTRY (unresolved exit)
         unresolved_row = conn.execute(
             """
             SELECT COUNT(*) AS unresolved_entries
@@ -442,7 +455,7 @@ def get_event_statistics(db_path: Optional[Path] = None) -> Dict[str, Any]:
                         ORDER BY event_time DESC, event_id DESC
                     ) AS rn
                 FROM vehicle_events
-                WHERE review_status != 'rejected'
+                WHERE review_status = 'confirmed'
                   AND plate_number != 'UNREADABLE'
             ) latest
             WHERE latest.rn = 1 AND latest.event_type = 'ENTRY';
@@ -494,7 +507,7 @@ def update_review_status(
             """
             UPDATE vehicle_events
             SET review_status = ?,
-                review_notes = COALESCE(?, review_notes)
+                review_notes = trim(COALESCE(review_notes, '') || ' ' || COALESCE(?, ''))
             WHERE event_id = ?;
             """,
             (status_clean, reviewer_note, int(event_id)),
@@ -560,7 +573,7 @@ def update_corrected_plate(
             UPDATE vehicle_events
             SET plate_number = ?,
                 review_status = ?,
-                review_notes = ?
+                review_notes = trim(COALESCE(review_notes, '') || ' ' || ?)
             WHERE event_id = ?;
             """,
             (normalized_new, status_clean, note_text, int(event_id)),

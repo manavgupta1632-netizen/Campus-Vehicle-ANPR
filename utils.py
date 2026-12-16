@@ -20,6 +20,13 @@ import config
 INDIAN_STANDARD_PATTERN = re.compile(r"^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$")
 INDIAN_BH_PATTERN = re.compile(r"^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$")
 
+# Conservative local auto-confirmation policy, not a registry lookup.
+# Keep legacy prefixes for older vehicles. Other series go to a reviewer.
+AUTO_CONFIRM_PREFIXES = frozenset(
+    "AN AP AR AS BR CG CH DD DL DN GA GJ HP HR JH JK KA KL LA LD MH ML MN MP "
+    "MZ NL OD OR PB PY RJ SK TN TR TS TG UA UK UP WB".split()
+)
+
 # Generic alphanumeric plate pattern (4 to 12 chars, at least 1 letter and 1 digit)
 GENERIC_ALNUM_PATTERN = re.compile(r"^[A-Z0-9]{4,12}$")
 
@@ -192,7 +199,13 @@ def evaluate_recognition(
         reasons.append(f"Low OCR confidence ({ocr_val:.2f} < {ocr_threshold:.2f})")
 
     is_confident = (det_conf >= yolo_threshold) and (ocr_val >= ocr_threshold)
-    needs_manual_review = (not alnum_valid) or (not format_valid) or (not is_confident)
+    if (validation_mode.strip().lower() == "indian"
+            and INDIAN_STANDARD_PATTERN.fullmatch(normalized)
+            and normalized[:2] not in AUTO_CONFIRM_PREFIXES):
+        reasons.append("Registration prefix outside the Indian auto-confirmation list")
+    if any(ch.isalnum() and not ch.isascii() for ch in (raw_text or "")):
+        reasons.append("Normalization removed a non-ASCII registration character")
+    needs_manual_review = bool(reasons) or not (alnum_valid and format_valid and is_confident)
     ambiguous = detect_ambiguous_characters(normalized)
 
     return ValidationResult(

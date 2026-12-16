@@ -142,6 +142,7 @@ def recognize_plate_text(
     plate_image: np.ndarray,
     reader: Any = None,
     original_crop: Optional[np.ndarray] = None,
+    retry_threshold: float = 0.50,
 ) -> Dict[str, Any]:
     """
     Run EasyOCR on a cropped plate image and return structured text & confidence.
@@ -188,7 +189,7 @@ def recognize_plate_text(
 
     # Optional fallback/comparison with original crop when preprocessing underperforms
     if original_crop is not None and isinstance(original_crop, np.ndarray) and original_crop.size > 0:
-        if not primary["normalized_text"] or primary["ocr_confidence"] < 0.50:
+        if not primary["normalized_text"] or primary["ocr_confidence"] < retry_threshold:
             try:
                 fallback = _run_single(original_crop)
                 if fallback["normalized_text"] and (

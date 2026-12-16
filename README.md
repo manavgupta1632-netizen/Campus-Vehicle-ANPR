@@ -121,6 +121,8 @@ VechileMonitoring/
 │   ├── test_validation.py
 │   ├── test_ocr.py
 │   ├── test_event_processor.py
+│   ├── test_dashboard.py
+│   ├── test_stability.py
 │   └── test_pipeline.py
 ├── docs/
 │   ├── architecture.md
@@ -179,6 +181,36 @@ streamlit run app.py
 8. Process an exit video using `EXIT_GATE_1` (`EXIT`), then inspect **Vehicle Event History** and export filtered CSV records.
 
 ---
+
+### Reading the results
+
+Traffic totals, unique plates, open entries and visit durations use confirmed events. The review queue keeps uncertain readings separate. An open entry means there is no subsequent confirmed exit in the records. It cannot establish a vehicle’s current location.
+
+Video processing associates boxes using position, size and recent motion. A track votes on up to five fresh reads. Automatic confirmation requires a strict majority and at least two matching readings that independently pass validation. Review notes show the competing readings and counts. Indian mode routes unfamiliar regional prefixes to review using a conservative local list. This does not verify registrations.
+
+The English reader can omit non-Latin characters. Generic validation changes format checks only. For unfamiliar footage select **Require manual review for every reading** in the monitor or use `--review-only` with the CLI. This applies to the run and leaves previous events untouched.
+
+After saving, periodic OCR checks look for a changed plate. Tracks can split or merge when traffic overlaps. Stopping early discards unfinished votes. Evidence is written only after duplicate checks.
+
+Select **Use recording start time** for archived footage or pass an ISO date and time to the CLI.
+
+```powershell
+python main.py --source data/sample_videos/entry_gate.mp4 --camera ENTRY_GATE_1 --frame-skip 5 --recording-start 2026-01-01T08:00:00+05:30
+```
+
+Frame offsets are estimated using the video frame rate. Without a start time or usable frame rate, events use processing time. Review notes retain the source frame and available offset. By default the assigned gate role determines direction.
+
+### Shared gates and crossing lines
+
+For a stationary camera, enable **Count line crossings only** in the monitor. Choose the direction into campus and set the line position as a percentage from the top (up/down) or left (left/right). The preview shows the line and temporary track numbers. Choose a location where plates remain visible on both sides. Try 1280 pixels for distant plates and reduce frame skipping for faster movement.
+
+```powershell
+python main.py --source data/sample_videos/gate.mp4 --camera ENTRY_GATE_1 --entry-direction down --line-percent 75 --frame-skip 5 --review-only
+```
+
+The opposite direction records an exit even for a camera normally assigned to entry. A plate center must move across the line and clear a 1.5% margin on each side. Only the first crossing per continuous track is eligible, subject to duplicate checks. The event time comes from the first sampled frame beyond the margin. Evidence may come from a better frame among the last five readings. Notes link the crossing and evidence frames.
+
+Track numbers restart for each stream. The tracker matches visible plates by size, overlap and predicted movement. It can lose identity after occlusion or a jump in camera position. A missed plate means a missed crossing. This mode cannot count vehicles whose plates are hidden.
 
 ## 8. Running Automated Tests
 

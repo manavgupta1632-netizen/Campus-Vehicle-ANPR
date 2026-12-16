@@ -103,3 +103,91 @@ def test_invalid_video_path_raises_video_input_error(tmp_path: Path) -> None:
     pipeline = VideoPipeline(detector=_FakeYOLO(), ocr_reader=_FakeOCR())
     with pytest.raises(VideoInputError):
         list(pipeline.stream_video(tmp_path / "missing.mp4", camera_id="ENTRY_GATE_1"))
+
+
+@pytest.mark.parametrize("readings,expected,status", [
+    (["OD02AB1238", "OD02AB1234", "OD02AB1234"], "OD02AB1234", "confirmed"),
+    (["OD02AB1238", "OD02AB1234", "OD02AB1235"], "OD02AB1238", "pending"),
+    (["OD02AB1234"], "OD02AB1234", "pending"),
+])
+def test_moving_plate_vote(tmp_path, monkeypatch, readings, expected, status):
+    import video_processor
+    from datetime import datetime
+
+    db = tmp_path / "votes.db"
+    database.initialize_database(db)
+    saved = []
+    monkeypatch.setattr(video_processor, "save_plate_evidence",
+                        lambda *args, **kwargs: saved.append(kwargs["plate_text"]) or "sample.jpg")
+    pipeline = VideoPipeline(settings=config.RuntimeSettings(save_evidence_images=True),
+                             detector=_FakeYOLO(), ocr_reader=_FakeOCR(), db_path=db)
+    for i, text in enumerate(readings):
+        x = 30 + i * 70
+        box = SimpleNamespace(bbox=(x, 60, x + 150, 110), detection_confidence=.9)
+        monkeypatch.setattr(video_processor, "detect_plates", lambda *args, **kwargs: [box])
+        monkeypatch.setattr(video_processor, "draw_detections", lambda frame, *args, **kwargs: frame)
+        monkeypatch.setattr(video_processor, "recognize_plate_text", lambda *args, **kwargs: {
+            "raw_text": text, "normalized_text": text, "ocr_confidence": .91,
+        })
+        pipeline.process_frame(np.zeros((200, 400, 3), dtype=np.uint8), "ENTRY_GATE_1",
+                               reuse_recent_bbox_ocr=True, finish=i == len(readings) - 1,
+                               observed_at=datetime(2025, 1, 3, 10, 2, i).astimezone())
+    rows = database.get_all_events(db_path=db)
+    assert len(rows) == 1
+    assert rows[0]["event_time"].startswith("2025-01-03")
+    assert rows[0]["plate_number"] == expected
+    assert rows[0]["review_status"] == status
+    assert saved == [expected]
+    assert not pipeline.tracks
+
+
+def test_vote_requires_two_independently_confident_reads(tmp_path, monkeypatch):
+    import video_processor
+
+    db = tmp_path / "support.db"
+    database.initialize_database(db)
+    pipeline = VideoPipeline(settings=config.RuntimeSettings(save_evidence_images=False),
+                             detector=_FakeYOLO(), ocr_reader=_FakeOCR(), db_path=db)
+    readings = iter([("OD02AB1234", .99), ("OD02AB1234", .31), ("OD02AB1238", .95)])
+
+    def recognize(*args, **kwargs):
+        text, score = next(readings)
+        return dict(raw_text=text, normalized_text=text, ocr_confidence=score)
+
+    monkeypatch.setattr(video_processor, "recognize_plate_text", recognize)
+    for i in range(3):
+        pipeline.process_frame(np.zeros((200, 400, 3), dtype=np.uint8), "ENTRY_GATE_1",
+                               reuse_recent_bbox_ocr=True, finish=i == 2)
+    row, = database.get_pending_reviews(db)
+    assert "Only one matching frame" in row["review_notes"]
+    assert "OD02AB1234 × 2" in row["review_notes"]
+    assert "OD02AB1238 × 1" in row["review_notes"]
+
+
+@pytest.mark.parametrize("entry,positions,expected", [
+    ("down", [80, 99, 102, 120, 95, 80], ["ENTRY"]),
+    ("up", [80, 100, 120], ["EXIT"]),
+    ("right", [80, 100, 120], ["ENTRY"]),
+    ("left", [80, 100, 120], ["EXIT"]),
+    ("down", [80, 99, 101, 98], []),
+    ("down", [120, 120, 120], []),
+])
+def test_crossing_mode(tmp_path, monkeypatch, entry, positions, expected):
+    import video_processor as v
+    db = tmp_path / "lines.db"
+    database.initialize_database(db)
+    pipeline = VideoPipeline(settings=config.RuntimeSettings(save_evidence_images=False),
+                             detector=_FakeYOLO(), ocr_reader=_FakeOCR(), db_path=db,
+                             crossing_line=v.CrossingLine(entry, 50))
+    ids = set()
+    for index, pos in enumerate(positions):
+        box = SimpleNamespace(bbox=(pos-50, pos-16, pos+50, pos+16), detection_confidence=.95)
+        monkeypatch.setattr(v, "detect_plates", lambda *args, **kwargs: [box])
+        monkeypatch.setattr(v, "draw_detections", lambda frame, *args, **kwargs: frame)
+        result = pipeline.process_frame(np.zeros((200, 200, 3), dtype=np.uint8), "ENTRY_GATE_1",
+                                        reuse_recent_bbox_ocr=True, finish=index == len(positions)-1)
+        ids.update(o.track_id for o in result.observations)
+    assert ids == {1}
+    rows = database.get_all_events(db_path=db)
+    assert [r["event_type"] for r in rows] == expected
+    assert all("Track 1" in r["review_notes"] for r in rows)

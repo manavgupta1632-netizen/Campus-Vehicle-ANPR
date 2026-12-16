@@ -67,3 +67,12 @@ def test_ocr_exception_does_not_crash() -> None:
     res = recognize_plate_text(dummy_crop, reader=MockOCRReader([RuntimeError("Simulated OCR failure")]))
     assert res["normalized_text"] == ""
     assert "error" in res
+
+
+def test_retry_uses_configured_threshold():
+    crop = np.zeros((40, 120), dtype=np.uint8)
+    box = [[0, 0], [100, 0], [100, 30], [0, 30]]
+    reader = MockOCRReader([[(box, "OD02AB123B", .59)], [(box, "OD02AB1238", .93)]])
+    result = recognize_plate_text(crop, reader, crop, retry_threshold=.6)
+    assert result["raw_text"] == "OD02AB1238"
+    assert reader.calls == 2

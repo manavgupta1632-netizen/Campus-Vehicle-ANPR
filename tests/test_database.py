@@ -142,3 +142,17 @@ def test_statistics_export_and_delete(temp_db: Path, tmp_path: Path) -> None:
 
     assert database.delete_event(e1, db_path=temp_db) is True
     assert len(database.get_all_events(db_path=temp_db)) == 1
+
+
+def test_pending_exit_does_not_clear_confirmed_entry(temp_db):
+    for role, status in [("ENTRY", "confirmed"), ("EXIT", "pending")]:
+        eid = database.save_vehicle_event(plate_number="OD02AB1234", event_type=role,
+            camera_id=role, detection_confidence=.9, ocr_confidence=.8, review_status=status,
+            review_notes="Video frame 25", db_path=temp_db)
+    stats = database.get_event_statistics(temp_db)
+    assert stats["total_exits"] == 0
+    assert stats["unresolved_entries"] == 1
+    assert stats["daily_counts"][0]["exits"] == 0
+    database.update_review_status(eid, "confirmed", reviewer_note="Checked", db_path=temp_db)
+    assert database.get_event_statistics(temp_db)["unresolved_entries"] == 0
+    assert "Video frame 25" in database.get_all_events(db_path=temp_db)[0]["review_notes"]

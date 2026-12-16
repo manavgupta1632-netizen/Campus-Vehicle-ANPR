@@ -86,13 +86,13 @@ All modules were implemented independently in Python 3.11 inside `VechileMonitor
 See [`testing.md`](testing.md). All **26 automated pytest test cases** (covering SQLite operations, normalization & validation, mocked EasyOCR, event deduplication, OpenCV synthetic MP4 pipeline, missing-model error handling, and all 6 Streamlit dashboard pages via `AppTest`) passed on Python 3.11.18.
 
 ## 16. Results
-- The complete modular software application, SQLite database layer, automated test suite (26/26 passing), and 6-page Streamlit dashboard are implemented and verified.
+- The complete modular software application, SQLite database layer, automated test suite (53/53 passing), and 6-page Streamlit dashboard are implemented and verified.
 - Live end-to-end YOLO plate inference on real vehicle footage remains **pending installation of `models/license_plate_detector.pt` and authorized sample vehicle videos/images**.
 
 ## 17. Limitations
 - Recognition accuracy depends heavily on lighting, glare, motion blur, camera angle, and plate wear.
 - OCR engines can confuse visually similar characters (`O`/`0`, `I`/`1`, `B`/`8`, `S`/`5`), requiring human review on low-confidence readings.
-- A single camera without directional tracking cannot automatically distinguish entry from exit; explicit gate camera roles (`ENTRY_GATE_1`, `EXIT_GATE_1`) are required.
+- Shared gates require a calibrated crossing line and visible plate tracks. Fixed gate roles remain the default.
 - CPU-only execution runs at lower FPS than CUDA GPU inference.
 
 ## 18. Future Enhancements
@@ -160,7 +160,7 @@ The prototype successfully demonstrates an end-to-end, modular ANPR and campus g
 
 ### Slide 9: Implementation & Verification Results
 - Modular 10-file Python codebase implemented and tested
-- **26 / 26** automated `pytest` tests passing (including Streamlit `AppTest` across all 6 pages)
+- **53 / 53** automated `pytest` tests passing (including Streamlit `AppTest` across all 6 pages)
 - Missing-model guard verified; real-footage accuracy metrics pending model download (`models/license_plate_detector.pt`)
 
 ### Slide 10: Future Scope & Conclusion

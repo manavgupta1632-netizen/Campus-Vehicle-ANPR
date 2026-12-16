@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import config
 import database
@@ -94,29 +94,22 @@ class EventProcessor:
         if self.duplicate_cooldown_seconds <= 0:
             return False
 
-        now_dt = observation_time or datetime.now().astimezone()
+        now_dt = (observation_time or datetime.now()).astimezone()
         cooldown = timedelta(seconds=self.duplicate_cooldown_seconds)
         cache_key = (plate_number, event_type, camera_id)
 
         last_seen = self._recent_events.get(cache_key)
-        if last_seen is not None and (now_dt - last_seen) < cooldown:
+        if last_seen is not None and timedelta(0) <= now_dt - last_seen < cooldown:
             return True
 
         # Check database for recent matching event (protects across app restarts/video replays)
-        recent = database.get_all_events(
-            plate_query=plate_number,
-            event_type=event_type,
-            camera_id=camera_id,
-            limit=5,
-            db_path=self.db_path,
+        previous = database.last_matching_time(
+            plate_number, event_type, camera_id, now_dt.isoformat(), self.db_path
         )
-        for row in recent:
-            if row["plate_number"] != plate_number or row["review_status"] == "rejected":
-                continue
-            row_dt = self._parse_iso(row["event_time"])
-            if row_dt is not None and (now_dt - row_dt) < cooldown:
-                self._recent_events[cache_key] = row_dt
-                return True
+        row_dt = self._parse_iso(previous) if previous else None
+        if row_dt is not None and timedelta(0) <= now_dt - row_dt < cooldown:
+            self._recent_events[cache_key] = row_dt
+            return True
 
         return False
 
@@ -134,13 +127,20 @@ class EventProcessor:
         fallback_event_type: Optional[str] = None,
         observation_time: Optional[datetime] = None,
         vehicle_type: Optional[str] = None,
+        evidence_factory: Optional[Callable[[], str]] = None,
+        review_reason: str = "",
+        source_note: str = "",
+        preview: bool = False,
+        crossing_role: Optional[str] = None,
     ) -> EventDecision:
         """
         Validate a plate reading, determine its gate role, check duplicate cooldown,
         and persist the resulting confirmed or pending event into SQLite.
         """
-        event_type = self.resolve_event_type(camera_id, fallback_event_type=fallback_event_type)
-        obs_dt = observation_time or datetime.now().astimezone()
+        if crossing_role is not None and crossing_role not in config.VALID_EVENT_TYPES:
+            raise ValueError("Unknown crossing direction")
+        event_type = crossing_role or self.resolve_event_type(camera_id, fallback_event_type=fallback_event_type)
+        obs_dt = (observation_time or datetime.now()).astimezone()
         obs_iso = obs_dt.isoformat(timespec="seconds")
 
         validation = evaluate_recognition(
@@ -153,6 +153,11 @@ class EventProcessor:
         )
 
         storage_plate = validation.normalized_text if validation.normalized_text else "UNREADABLE"
+
+        if preview:
+            return EventDecision("tracking", None, storage_plate, validation.raw_text,
+                                 event_type, camera_id, "pending", validation,
+                                 "Tracking plate across frames")
 
         # If OCR produced no characters and YOLO detection itself is below threshold, ignore noise
         if not validation.normalized_text and detection_confidence < self.yolo_confidence:
@@ -170,7 +175,7 @@ class EventProcessor:
             )
 
         # Suppress repeated observations of the same plate within the cooldown window
-        if self.is_duplicate_observation(
+        if storage_plate != "UNREADABLE" and self.is_duplicate_observation(
             plate_number=storage_plate,
             event_type=event_type,
             camera_id=camera_id,
@@ -196,16 +201,21 @@ class EventProcessor:
                 evidence_path=evidence_path,
             )
 
-        needs_review = validation.needs_manual_review or self.require_manual_review_for_all
+        needs_review = bool(review_reason) or validation.needs_manual_review or self.require_manual_review_for_all
         review_status = "pending" if needs_review else "confirmed"
 
         notes_parts: List[str] = list(validation.review_reasons)
+        if self.require_manual_review_for_all:
+            notes_parts.append("Operator requested review of every reading")
+        notes_parts.extend(note for note in (review_reason, source_note) if note)
         if validation.ambiguous_characters:
             notes_parts.append(
                 "Ambiguous chars present: " + ", ".join(validation.ambiguous_characters)
             )
         review_notes = "; ".join(notes_parts) if notes_parts else "Passed automated confidence and format checks."
 
+        if evidence_factory is not None:
+            evidence_path = evidence_factory()
         event_id = database.save_vehicle_event(
             plate_number=storage_plate,
             event_type=event_type,

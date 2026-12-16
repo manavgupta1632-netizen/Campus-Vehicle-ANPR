@@ -31,3 +31,14 @@ models/*.onnx
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local recordings, runtime settings, and rotated logs
+data/sample_videos/*
+!data/sample_videos/.gitkeep
+data/test_images/*
+!data/test_images/.gitkeep
+database/runtime_settings.json
+database/*.db-wal
+database/*.db-shm
+logs/*.log.*
+.streamlit/secrets.toml

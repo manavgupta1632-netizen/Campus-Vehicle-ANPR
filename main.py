@@ -9,6 +9,7 @@ Example usage:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import sys
 from pathlib import Path
 from typing import Optional
@@ -17,7 +18,7 @@ import config
 import database
 from detector import ModelNotFoundError
 from utils import get_logger, setup_logging
-from video_processor import VideoInputError, VideoPipeline
+from video_processor import CrossingLine, VideoInputError, VideoPipeline
 
 logger = get_logger("main")
 
@@ -28,13 +29,17 @@ def run_cli(
     event_type: Optional[str] = None,
     frame_skip: Optional[int] = None,
     max_frames: Optional[int] = None,
+    recording_start: Optional[datetime] = None,
+    review_only: bool = False,
+    crossing_line: Optional[CrossingLine] = None,
 ) -> int:
     """Execute the ANPR pipeline on an image or MP4 video from the command line."""
     config.ensure_directories()
     database.initialize_database()
     settings = config.load_runtime_settings()
-    pipeline = VideoPipeline(settings=settings)
+    pipeline = VideoPipeline(settings=settings, crossing_line=crossing_line)
 
+    pipeline.event_processor.require_manual_review_for_all = review_only
     suffix = source_path.suffix.lower()
     try:
         if suffix in config.SUPPORTED_IMAGE_EXTENSIONS:
@@ -64,13 +69,14 @@ def run_cli(
                 fallback_event_type=event_type,
                 frame_skip=frame_skip,
                 max_frames=max_frames,
+                recording_start=recording_start,
             ):
                 total_frames += 1
                 for obs in result.observations:
                     if obs.decision.action == "saved":
                         total_events += 1
                     print(
-                        f"[Frame {result.frame_index}] "
+                        f"[Frame {result.frame_index}, track {obs.track_id}] "
                         f"Plate={obs.normalized_text or 'UNREADABLE'} | "
                         f"YOLO={obs.detection.detection_confidence:.2f} | "
                         f"OCR={obs.ocr_confidence:.2f} | "
@@ -111,7 +117,18 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--frame-skip", type=int, default=None, help="Process every Nth video frame")
     parser.add_argument("--max-frames", type=int, default=None, help="Maximum processed frames")
-    return parser.parse_args(argv)
+    parser.add_argument("--recording-start", type=datetime.fromisoformat,
+                        help="ISO recording start time. Naive times are interpreted as local.")
+    parser.add_argument("--review-only", action="store_true", help="Require review for every saved reading")
+    parser.add_argument("--entry-direction", choices=["up", "down", "left", "right"],
+                        help="Enable crossing-only video mode with this movement mapped to ENTRY")
+    parser.add_argument("--line-percent", type=int, default=75)
+    args = parser.parse_args(argv)
+    if not 5 <= args.line_percent <= 95:
+        parser.error("--line-percent must be between 5 and 95")
+    if args.entry_direction and args.source.suffix.lower() not in config.SUPPORTED_VIDEO_EXTENSIONS:
+        parser.error("Line crossing requires video")
+    return args
 
 
 if __name__ == "__main__":
@@ -124,5 +141,8 @@ if __name__ == "__main__":
             event_type=args.event_type,
             frame_skip=args.frame_skip,
             max_frames=args.max_frames,
+            recording_start=args.recording_start,
+            review_only=args.review_only,
+            crossing_line=CrossingLine(args.entry_direction, args.line_percent) if args.entry_direction else None,
         )
     )

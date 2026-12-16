@@ -214,7 +214,7 @@ def load_runtime_settings(settings_path: Path = RUNTIME_SETTINGS_PATH) -> Runtim
             camera_roles=camera_roles,
             preprocessing=preprocessing,
         )
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return defaults
 
 
@@ -222,4 +222,11 @@ def save_runtime_settings(settings: RuntimeSettings, settings_path: Path = RUNTI
     """Persist runtime settings safely to JSON."""
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     payload = asdict(settings)
-    settings_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile("w", encoding="utf-8", dir=settings_path.parent, delete=False) as out:
+        temp = Path(out.name)
+        json.dump(payload, out, indent=2)
+    try:
+        temp.replace(settings_path)
+    finally:
+        temp.unlink(missing_ok=True)

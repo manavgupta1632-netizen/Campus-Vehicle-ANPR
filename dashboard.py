@@ -12,6 +12,7 @@ Provides 6 operational views backed by live SQLite records:
 
 from __future__ import annotations
 
+from html import escape
 import shutil
 import tempfile
 import threading
@@ -30,8 +31,8 @@ import config
 import database
 from detector import get_model_status, load_detector
 from ocr import get_ocr_reader
-from utils import get_logger, normalize_plate_text
-from video_processor import VideoInputError, VideoPipeline
+from utils import get_logger, get_process_memory_mb, normalize_plate_text
+from video_processor import CrossingLine, VideoInputError, VideoPipeline
 
 logger = get_logger("dashboard")
 
@@ -41,94 +42,36 @@ def _inject_custom_css() -> None:
     st.markdown(
         """
         <style>
-        .stApp {
-            background-color: #f8fafc;
-            color: #0f172a;
-        }
-        section[data-testid="stSidebar"] {
-            background-color: #0f172a;
-            color: #f8fafc;
-        }
-        section[data-testid="stSidebar"] * {
-            color: #e2e8f0;
-        }
-        section[data-testid="stSidebar"] .stSelectbox label,
-        section[data-testid="stSidebar"] .stRadio label {
-            color: #cbd5e1 !important;
-        }
-        .header-banner {
-            background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
-            padding: 1.25rem 1.5rem;
-            border-radius: 12px;
-            color: #ffffff;
-            margin-bottom: 1.25rem;
-            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
-        }
-        .header-banner h1 {
-            margin: 0;
-            font-size: 1.65rem;
-            font-weight: 700;
-            color: #ffffff;
-        }
-        .header-banner p {
-            margin: 0.35rem 0 0 0;
-            font-size: 0.95rem;
-            color: #bfdbfe;
-        }
-        .metric-card {
-            background-color: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 1rem 1.1rem;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
-        }
-        .metric-label {
-            font-size: 0.80rem;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.04em;
-            color: #64748b;
-            margin-bottom: 0.25rem;
-        }
-        .metric-value {
-            font-size: 1.75rem;
-            font-weight: 700;
-            color: #0f172a;
-            font-variant-numeric: tabular-nums;
-        }
-        .badge-entry {
-            display: inline-block;
-            padding: 0.2rem 0.6rem;
-            border-radius: 9999px;
-            font-size: 0.78rem;
-            font-weight: 600;
-            background-color: #dcfce7;
-            color: #166534;
-        }
-        .badge-exit {
-            display: inline-block;
-            padding: 0.2rem 0.6rem;
-            border-radius: 9999px;
-            font-size: 0.78rem;
-            font-weight: 600;
-            background-color: #fee2e2;
-            color: #991b1b;
-        }
-        .badge-pending {
-            display: inline-block;
-            padding: 0.2rem 0.6rem;
-            border-radius: 9999px;
-            font-size: 0.78rem;
-            font-weight: 600;
-            background-color: #fef3c7;
-            color: #92400e;
-        }
-        .status-card {
-            background-color: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 1rem;
-        }
+        .stMainBlockContainer {max-width:1500px;padding-top:4.5rem;padding-bottom:3rem}
+        [data-testid="stSidebar"] [role="radiogroup"] {gap:5px}
+        [data-testid="stSidebar"] [role="radiogroup"] label {
+            padding:9px 12px;border-radius:9px;width:100%;margin:0;color:#c4d7df}
+        [data-testid="stSidebar"] [role="radiogroup"] label:hover {background:#1b4054}
+        [data-testid="stSidebar"] label:has(input:checked) {
+            background:#204b58;color:white;box-shadow:inset 3px 0 #59dfbf}
+        .brand {display:flex;align-items:center;gap:12px;margin-bottom:22px}
+        .brand b {font-size:20px;letter-spacing:-.6px}
+        .brand small,.eyebrow {display:block;font-size:11px;letter-spacing:1.6px;font-weight:700}
+        .brand small {color:#9abac8}
+        .eyebrow {color:#08786f}
+        .page-title {font-size:clamp(26px,3vw,37px);font-weight:750;letter-spacing:-1.2px;
+                     line-height:1.25;margin:6px 0}
+        .metric-card,[data-testid="stMetric"],[data-testid="stVerticalBlockBorderWrapper"] {
+            background:white;border:1px solid #dce6ec;border-radius:15px;
+            box-shadow:0 3px 9px #102b3d05}
+        .metric-card,[data-testid="stMetric"] {padding:15px 17px}
+        .metric-label {font-size:13px;font-weight:600;color:#536b7c;line-height:1.35}
+        .metric-value {overflow-wrap:anywhere;font-size:clamp(20px,2.3vw,30px);font-weight:730;letter-spacing:-1px;font-variant-numeric:tabular-nums}
+        .gate {display:flex;justify-content:space-between;align-items:center;padding:12px 0;
+               border-bottom:1px solid #e8eef2;font-size:13px;gap:6px;overflow-wrap:anywhere}
+        .gate span {background:#e0f5ef;color:#046454;padding:3px 9px;border-radius:20px;font-weight:650}
+        .gate .exit {background:#e7edff;color:#3856ad}
+        [data-testid="stDataFrame"] {border-radius:12px;overflow:hidden}
+        @media(max-width:700px){.stMainBlockContainer{padding-inline:1rem}
+          .metric-card{display:flex;align-items:center;justify-content:space-between;padding:9px 14px}}
+        [data-testid="stForm"],[data-testid="stFileUploaderDropzone"] {
+            background:white;border:1px solid #dce6ec;border-radius:14px}
+        [data-testid="stFileUploaderDropzone"] {border:1px dashed #81aba8;padding:24px}
         </style>
         """,
         unsafe_allow_html=True,
@@ -138,9 +81,9 @@ def _inject_custom_css() -> None:
 def _metric_card(label: str, value: Any, accent_hex: str = "#2563eb") -> None:
     st.markdown(
         f"""
-        <div class="metric-card" style="border-top: 3px solid {accent_hex};">
+        <div class="metric-card" >
             <div class="metric-label">{label}</div>
-            <div class="metric-value">{value}</div>
+            <div class="metric-value" style="color:{accent_hex}">{value}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -273,6 +216,10 @@ class VideoWorkerJob:
     event_role: str
     display_interval: int = config.DISPLAY_UPDATE_INTERVAL
     temp_file_path: Optional[Path] = None
+    recording_start: Optional[datetime] = None
+    crossing_line: Optional[CrossingLine] = None
+    saved_entries: int = 0
+    saved_exits: int = 0
     stop_event: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     thread: Optional[threading.Thread] = None
@@ -316,6 +263,8 @@ class VideoWorkerJob:
                 "analyzed_frames": self.analyzed_frames,
                 "plates_detected": self.plates_detected,
                 "saved_events": self.saved_events,
+                "saved_entries": self.saved_entries,
+                "saved_exits": self.saved_exits,
                 "pending_reviews": self.pending_reviews,
                 "fps": self.fps,
                 "yolo_ms": self.yolo_ms,
@@ -347,8 +296,9 @@ class VideoWorkerJob:
                     fallback_event_type=self.event_role,
                     frame_skip=frame_skip,
                     stop_event=self.stop_event,
+                    recording_start=self.recording_start,
                 ):
-                    obs_count = len(result.observations)
+                    obs_count = result.detection_count
                     saved_here = sum(1 for o in result.observations if o.decision.action == "saved")
                     pending_here = sum(
                         1
@@ -358,6 +308,7 @@ class VideoWorkerJob:
 
                     should_update_display = (
                         self.analyzed_frames == 0
+                        or (result.total_frames and result.frame_index + frame_skip >= result.total_frames)
                         or ((self.analyzed_frames + 1) % max(1, self.display_interval) == 0)
                     )
 
@@ -406,6 +357,10 @@ class VideoWorkerJob:
                             self.total_frames = result.total_frames
                         self.plates_detected += obs_count
                         self.saved_events += saved_here
+                        entries = sum(o.decision.action == "saved" and o.decision.event_type == "ENTRY"
+                                      for o in result.observations)
+                        self.saved_entries += entries
+                        self.saved_exits += saved_here - entries
                         self.pending_reviews += pending_here
                         self.fps = result.fps
                         self.yolo_ms = result.yolo_ms
@@ -444,85 +399,61 @@ class VideoWorkerJob:
         self.thread.start()
 
 
-def _render_overview_page(settings: config.RuntimeSettings) -> None:
-    st.subheader("Campus Gate Overview")
-    stats = database.get_event_statistics()
-    model_info = get_model_status(settings.resolved_model_path())
+def _navigate(page: str) -> None:
+    st.session_state["navigation"] = page
 
-    c1, c2, c3, c4, c5 = st.columns(5)
-    with c1:
-        _metric_card("Total Vehicle Events", stats["total_events"], "#2563eb")
-    with c2:
-        _metric_card("Total Entries", stats["total_entries"], "#16a34a")
-    with c3:
-        _metric_card("Total Exits", stats["total_exits"], "#dc2626")
-    with c4:
-        _metric_card("Unique Plates", stats["unique_plates"], "#0284c7")
-    with c5:
-        _metric_card("Pending Reviews", stats["pending_reviews"], "#d97706")
 
-    st.markdown("<div style='height: 1rem;'></div>", unsafe_allow_html=True)
+def _render_overview_page(settings: config.RuntimeSettings, stats: dict) -> None:
+    st.caption("All time · Traffic counts use confirmed readings only. Open entries have no later confirmed exit.")
+    cards = [
+        ("Entries", "total_entries", "#08786f"),
+        ("Exits", "total_exits", "#4563c7"),
+        ("Unique plates", "unique_plates", "#132d42"),
+        ("Open entries", "unresolved_entries", "#132d42"),
+        ("Awaiting review", "pending_reviews", "#a35b05"),
+    ]
+    for col, (label, key, color) in zip(st.columns(5), cards):
+        with col:
+            _metric_card(label, stats[key], color)
 
-    if stats["total_events"] == 0:
-        st.info(
-            "No vehicle events have been recorded in the SQLite database yet. "
-            "Open **Live / Video Monitor** from the sidebar to process a sample image or MP4 video."
-        )
-    else:
-        col_left, col_right = st.columns(2)
-        with col_left:
-            st.markdown("#### Entry vs Exit Distribution")
-            type_df = pd.DataFrame(
-                {
-                    "Event Type": ["ENTRY", "EXIT"],
-                    "Count": [stats["total_entries"], stats["total_exits"]],
-                }
-            ).set_index("Event Type")
-            st.bar_chart(type_df)
-
-        with col_right:
-            st.markdown("#### Daily Gate Activity")
-            if stats["daily_counts"]:
-                daily_df = pd.DataFrame(stats["daily_counts"]).rename(
-                    columns={"event_date": "Date", "entries": "Entries", "exits": "Exits"}
-                )
-                daily_df = daily_df.set_index("Date")
-                st.bar_chart(daily_df[["Entries", "Exits"]])
-            else:
-                st.caption("Daily chart will populate once events are logged.")
-
-    col_recent, col_status = st.columns([2, 1])
-    with col_recent:
-        st.markdown("#### Recent Vehicle Events")
-        recent = database.get_recent_events(limit=10)
-        if recent:
-            df_recent = _events_to_dataframe(recent)
-            st.dataframe(df_recent, use_container_width=True, hide_index=True)
+    traffic, queue = st.columns([2, 1])
+    with traffic, st.container(border=True):
+        st.markdown("#### Gate activity")
+        if stats["confirmed_events"]:
+            daily = pd.DataFrame(stats["daily_counts"]).rename(columns={
+                "event_date": "Date", "entries": "Entries", "exits": "Exits"
+            })
+            daily["Date"] = pd.to_datetime(daily["Date"])
+            history = daily.set_index("Date").asfreq("D", fill_value=0).tail(14)
+            st.caption("Up to 14 days ending on the latest recorded date")
+            st.bar_chart(history[["Entries", "Exits"]], color=["#08786f", "#6782de"],
+                         height=230, stack=False)
         else:
-            st.caption("No recent detections recorded.")
+            st.info("The chart will appear after the first confirmed passage.")
+            st.button("Open monitor", icon=":material/videocam:", on_click=_navigate,
+                      args=("Live / Video Monitor",))
+    with queue, st.container(border=True):
+        st.markdown("#### Review queue")
+        st.write(f"**{stats['pending_reviews']}** pending · **{stats['rejected_events']}** rejected")
+        st.button("Review readings", icon=":material/fact_check:", type="primary",
+                  width="stretch", on_click=_navigate, args=("Manual Review Queue",))
+        st.markdown("#### Configured gates")
+        for camera, role in settings.camera_roles.items():
+            st.html(f'<div class="gate">{escape(camera)}<span class="{role.lower()}">{role}</span></div>')
 
-    with col_status:
-        st.markdown("#### System & Source Status")
-        st.markdown(
-            f"""
-            <div class="status-card">
-                <p><strong>Database:</strong> Connected (<code>{config.DATABASE_PATH.name}</code>)</p>
-                <p><strong>Confirmed Events:</strong> {stats['confirmed_events']}</p>
-                <p><strong>Rejected Events:</strong> {stats['rejected_events']}</p>
-                <p><strong>Unresolved Entries:</strong> {stats['unresolved_entries']}</p>
-                <p><strong>Plate YOLO Model:</strong> {'Ready' if model_info['exists'] else 'Missing Weights'}</p>
-                <p><strong>Compute Device:</strong> {model_info['device'].upper()}</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.markdown("**Configured Sources**")
-        for cam_id, role in settings.camera_roles.items():
-            badge_cls = "badge-entry" if role == "ENTRY" else "badge-exit"
-            st.markdown(
-                f"- `{cam_id}` <span class='{badge_cls}'>{role}</span>",
-                unsafe_allow_html=True,
-            )
+    with st.container(border=True):
+        title, link = st.columns([3, 1])
+        title.markdown("#### Recent readings")
+        link.button("All events", icon=":material/arrow_forward:", on_click=_navigate,
+                    args=("Vehicle Event History",), width="stretch")
+        recent = database.get_recent_events(limit=8)
+        if recent:
+            columns = ["Plate Number", "Event Type", "Camera ID", "Date", "Time", "Review Status", "OCR Conf"]
+            st.dataframe(_events_to_dataframe(recent)[columns], width="stretch", hide_index=True,
+                         column_config={"OCR Conf": st.column_config.ProgressColumn(
+                             "OCR confidence", min_value=0.0, max_value=1.0, format="percent")})
+        else:
+            st.caption("No readings yet. Upload an image or video in the monitor to begin.")
 
 
 def _render_observation_details(observations: List[Any], fps: float) -> None:
@@ -538,16 +469,16 @@ def _render_observation_details(observations: List[Any], fps: float) -> None:
             with cols[0]:
                 if obs.original_crop is not None:
                     rgb_crop = cv2.cvtColor(obs.original_crop, cv2.COLOR_BGR2RGB)
-                    st.image(rgb_crop, caption="Original Crop", use_container_width=True)
+                    st.image(rgb_crop, caption="Original Crop", width="stretch")
             with cols[1]:
                 if obs.preprocessed_crop is not None:
                     if len(obs.preprocessed_crop.shape) == 2:
-                        st.image(obs.preprocessed_crop, caption="Preprocessed", use_container_width=True)
+                        st.image(obs.preprocessed_crop, caption="Preprocessed", width="stretch")
                     else:
                         st.image(
                             cv2.cvtColor(obs.preprocessed_crop, cv2.COLOR_BGR2RGB),
                             caption="Preprocessed",
-                            use_container_width=True,
+                            width="stretch",
                         )
             with cols[2]:
                 plate_label = obs.normalized_text or "UNREADABLE"
@@ -569,7 +500,18 @@ def _render_job(job: VideoWorkerJob, polling: bool = False) -> None:
     status = data["status"]
     if polling and status != "running":
         st.rerun()
-    st.write(f"{job.camera_id} / {job.event_role} / {status.capitalize()}")
+    mode = job.event_role
+    if job.crossing_line:
+        mode = f"Entry {job.crossing_line.entry} · line at {job.crossing_line.percent}%"
+    st.markdown(f"#### {job.camera_id} · {mode} · {status.capitalize()}")
+    st.caption(f"Saved readings including pending · {data['saved_entries']} entry · {data['saved_exits']} exit")
+    if status == "completed" and not data["plates_detected"]:
+        st.warning("No plates detected. Try a closer view or increase the detector size.")
+    elif status == "completed" and job.crossing_line and not data["saved_events"]:
+        st.info("No new crossing saved. Check that plates stay visible on both sides of the line.")
+    memory = get_process_memory_mb()
+    if memory is not None:
+        st.caption(f"Process memory {memory:.0f} MB · Timings show the latest analyzed frame")
     if status == "running":
         st.button("Stop Processing", on_click=job.request_stop, disabled=job.stop_event.is_set())
         if job.stop_event.is_set():
@@ -582,13 +524,15 @@ def _render_job(job: VideoWorkerJob, polling: bool = False) -> None:
         fraction = min(1.0, data["current_frame_index"] / total)
         st.progress(1.0 if status == "completed" else fraction, text=f"Source frame {data['current_frame_index'] + 1} of {total}")
     for row in (
-        [("FPS", f"{data['fps']:.1f}"), ("YOLO (ms)", round(data["yolo_ms"])),
+        [("Average FPS", round(data["analyzed_frames"] / max(0.1, data["elapsed_s"]), 1)), ("YOLO (ms)", round(data["yolo_ms"])),
          ("OCR (ms)", round(data["ocr_ms"])), ("Elapsed (s)", data["elapsed_s"])],
-        [("Analyzed", data["analyzed_frames"]), ("Plates", data["plates_detected"]),
+        [("Analyzed", data["analyzed_frames"]), ("Detections", data["plates_detected"]),
          ("Events saved", data["saved_events"]), ("Pending review", data["pending_reviews"])],
     ):
         for column, (label, value) in zip(st.columns(4), row):
             column.metric(label, value)
+    if status == "completed" and data["pending_reviews"]:
+        st.button("Review pending readings", on_click=_navigate, args=("Manual Review Queue",))
     if data["latest_frame_rgb"] is not None:
         st.image(data["latest_frame_rgb"], caption=data["latest_frame_caption"])
     for obs in data["latest_observations"]:
@@ -604,7 +548,8 @@ def _poll_job(job: VideoWorkerJob) -> None:
 
 
 def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
-    st.subheader("Live / Offline Video & Image Monitor")
+    st.subheader("Vehicle monitor")
+    st.caption("Use a fixed role for dedicated gates or a crossing line for shared lanes.")
 
     model_info = get_model_status(settings.resolved_model_path())
     if not model_info["exists"]:
@@ -615,6 +560,10 @@ def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
             "(e.g., `Koushim/yolov8-license-plate-detection`) and place it at `models/license_plate_detector.pt`."
         )
 
+    st.caption(f"English OCR · {settings.plate_validation_mode.title()} format checks. "
+               "English OCR can miss characters in other writing systems.")
+    review_only = st.checkbox("Require manual review for every reading", key="review_only",
+                              help="Recommended for unfamiliar plates or unverified footage.")
     col_cfg1, col_cfg2, col_cfg3 = st.columns(3)
     with col_cfg1:
         input_mode = st.selectbox(
@@ -624,20 +573,34 @@ def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
     with col_cfg2:
         camera_options = list(settings.camera_roles.keys())
         selected_camera = st.selectbox("Camera / Gate Source ID", camera_options)
+    crossing = None
     with col_cfg3:
+        auto = input_mode != "Upload Image" and st.toggle("Count line crossings only")
         configured_role = settings.camera_roles.get(selected_camera, "ENTRY")
         role_override = st.selectbox(
             "Assigned Event Role",
             ["ENTRY", "EXIT"],
-            index=0 if configured_role == "ENTRY" else 1,
+            index=0 if configured_role == "ENTRY" else 1, disabled=auto,
         )
+    if auto:
+        direction, position = st.columns(2)
+        entry = direction.selectbox("Motion into campus", ["down", "up", "right", "left"])
+        edge = "top" if entry in ("up", "down") else "left"
+        percent = position.slider(f"Line from {edge} (%)", 5, 95, 75)
+        crossing = CrossingLine(entry, percent)
+        st.caption("Only tracked crossings are saved. Reverse motion counts as exit. "
+                   "Use a fixed camera and choose a line with visible plates on both sides.")
+    image_size = st.select_slider("Detector size (pixels)",
+                                  options=sorted({480, 640, 960, 1280, settings.yolo_image_size}),
+                                  value=settings.yolo_image_size,
+                                  help="Larger sizes help with distant plates but increase processing time.")
 
     frame_skip = st.slider(
         "Frame Skipping (process every Nth frame in video/webcam)",
         min_value=1,
         max_value=30,
         value=int(settings.frame_skip),
-    )
+    ) if input_mode != "Upload Image" else settings.frame_skip
 
     uploaded_image = None
     uploaded_video = None
@@ -674,6 +637,12 @@ def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
         webcam_index = int(st.number_input("Webcam Device Index", min_value=0, max_value=5, value=0))
         st.caption("Webcam capture is optional and only starts when you click Start Processing.")
 
+    recording_start = None
+    if input_mode in ("Upload Video", "Sample Video"):
+        if st.checkbox("Use recording start time", help="Enter the local time at the beginning of the video."):
+            recording_start = st.datetime_input("Recording started", step=60)
+        else:
+            st.caption("Event times use processing time. Video offsets are included in review notes.")
     job = st.session_state.get("video_job")
     running = job is not None and job.snapshot()["status"] == "running"
     start = st.button("Start Processing", type="primary", disabled=running)
@@ -698,19 +667,22 @@ def _render_live_monitor_page(settings: config.RuntimeSettings) -> None:
         run_settings = config.RuntimeSettings(**vars(settings))
         run_settings.camera_roles = {**settings.camera_roles, selected_camera: role_override}
         run_settings.frame_skip = frame_skip
+        run_settings.yolo_image_size = image_size
         with st.spinner("Preparing detector and OCR..."):
             pipeline = VideoPipeline(
                 settings=run_settings,
+                crossing_line=crossing,
                 detector=_get_cached_detector(str(settings.resolved_model_path())),
                 ocr_reader=_get_cached_ocr(),
             )
+        pipeline.event_processor.require_manual_review_for_all = review_only
         if input_mode == "Upload Image":
             result = pipeline.process_image_file(tmp_path, camera_id=selected_camera, fallback_event_type=role_override)
             st.image(result.annotated_frame, channels="BGR", caption="Annotated Detection Result")
             _render_observation_details(result.observations, fps=result.fps)
             return
 
-        job = VideoWorkerJob(selected_camera, role_override, settings.display_update_interval, tmp_path)
+        job = VideoWorkerJob(selected_camera, role_override, settings.display_update_interval, tmp_path, recording_start, crossing)
         job.start(pipeline, tmp_path or selected_sample_video or webcam_index, frame_skip)
         tmp_path = None  # Worker owns the upload until capture is released.
         st.session_state["video_job"] = job
@@ -756,14 +728,32 @@ def _render_vehicle_search_page() -> None:
     st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)
     st.info(f"**Current Record Status:** {result['campus_status']}")
 
+    visits = []
+    arrived = None
+    for event in reversed(result["events"]):
+        if event["review_status"] != "confirmed":
+            continue
+        when = datetime.fromisoformat(event["event_time"]).astimezone()
+        if event["event_type"] == "ENTRY":
+            arrived = when
+        elif arrived is not None:
+            visits.append({"Entry": arrived.strftime("%d %b %Y %H:%M:%S"),
+                           "Exit": when.strftime("%d %b %Y %H:%M:%S"),
+                           "Duration": str(when - arrived)})
+            arrived = None
+    if visits:
+        st.markdown("#### Completed visits")
+        st.caption("Each confirmed exit is paired with the latest unmatched confirmed entry.")
+        st.dataframe(pd.DataFrame(visits[::-1]), hide_index=True, width="stretch")
+    st.markdown("#### All readings")
     df_history = _events_to_dataframe(result["events"])
-    st.dataframe(df_history, use_container_width=True, hide_index=True)
+    st.dataframe(df_history, width="stretch", hide_index=True)
 
 
 def _render_event_history_page(settings: config.RuntimeSettings) -> None:
     st.subheader("Vehicle Event History & Export")
 
-    all_existing = database.get_all_events()
+    all_existing = database.get_event_statistics()["camera_counts"]
     known_cameras = sorted({ev["camera_id"] for ev in all_existing} | set(settings.camera_roles.keys()))
 
     f1, f2, f3 = st.columns(3)
@@ -778,6 +768,9 @@ def _render_event_history_page(settings: config.RuntimeSettings) -> None:
         camera_filter = st.selectbox("Camera / Source", ["ALL"] + known_cameras)
         status_filter = st.selectbox("Review Status", ["ALL", "confirmed", "pending", "rejected"])
 
+    if start_d and end_d and start_d > end_d:
+        st.error("Choose an end date on or after the start date.")
+        return
     filtered = database.get_all_events(
         start_date=start_d.isoformat() if start_d else None,
         end_date=end_d.isoformat() if end_d else None,
@@ -792,8 +785,10 @@ def _render_event_history_page(settings: config.RuntimeSettings) -> None:
         st.info("No vehicle events match the selected filters.")
         return
 
-    df = _events_to_dataframe(filtered)
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    pages = (len(filtered) + 49) // 50
+    page = st.number_input("History page", 1, pages, 1) if pages > 1 else 1
+    df = _events_to_dataframe(filtered[(page - 1) * 50:page * 50])
+    st.dataframe(df, width="stretch", hide_index=True)
 
     csv_data = database.export_events(
         start_date=start_d.isoformat() if start_d else None,
@@ -824,7 +819,9 @@ def _render_manual_review_page() -> None:
         st.success("All caught up! There are no pending vehicle readings awaiting manual review.")
     else:
         st.warning(f"**{len(pending)}** reading(s) awaiting operator verification.")
-        for ev in pending:
+        pages = (len(pending) + 9) // 10
+        page = st.number_input("Review page", 1, pages, 1) if pages > 1 else 1
+        for ev in pending[(page - 1) * 10:page * 10]:
             eid = ev["event_id"]
             with st.container(border=True):
                 col_img, col_info, col_act = st.columns([1.2, 2.0, 1.8])
@@ -835,7 +832,7 @@ def _render_manual_review_page() -> None:
                         if not candidate.is_absolute():
                             candidate = config.BASE_DIR / candidate
                         if candidate.is_file():
-                            st.image(str(candidate), caption=f"Evidence #{eid}", use_container_width=True)
+                            st.image(str(candidate), caption=f"Evidence #{eid}", width="stretch")
                         else:
                             st.caption("Evidence image file not found on disk.")
                     else:
@@ -855,7 +852,7 @@ def _render_manual_review_page() -> None:
                     )
                     st.write(f"- **Timestamp:** `{d_str} {t_str}`")
                     if ev.get("review_notes"):
-                        st.caption(f"Flags: {ev['review_notes']}")
+                        st.caption(ev["review_notes"])
 
                 with col_act:
                     corrected_input = st.text_input(
@@ -865,7 +862,7 @@ def _render_manual_review_page() -> None:
                     )
                     b1, b2 = st.columns(2)
                     with b1:
-                        if st.button("Confirm As-Is", key=f"confirm_{eid}", use_container_width=True):
+                        if st.button("Confirm As-Is", key=f"confirm_{eid}", disabled=ev["plate_number"] == "UNREADABLE", width="stretch"):
                             database.update_review_status(
                                 eid,
                                 "confirmed",
@@ -873,7 +870,7 @@ def _render_manual_review_page() -> None:
                             )
                             st.rerun()
                     with b2:
-                        if st.button("Reject", key=f"reject_{eid}", use_container_width=True):
+                        if st.button("Reject", key=f"reject_{eid}", width="stretch"):
                             database.update_review_status(
                                 eid,
                                 "rejected",
@@ -881,9 +878,9 @@ def _render_manual_review_page() -> None:
                             )
                             st.rerun()
 
-                    if st.button("Save Corrected Plate & Confirm", key=f"save_corr_{eid}", type="primary", use_container_width=True):
+                    if st.button("Save Corrected Plate & Confirm", key=f"save_corr_{eid}", type="primary", width="stretch"):
                         cleaned = normalize_plate_text(corrected_input)
-                        if not cleaned:
+                        if not cleaned or cleaned == "UNREADABLE":
                             st.error("Enter a valid alphanumeric plate before saving.")
                         else:
                             database.update_corrected_plate(eid, cleaned, new_status="confirmed")
@@ -892,7 +889,7 @@ def _render_manual_review_page() -> None:
     with st.expander("Review & Correction Audit Log"):
         audits = database.get_audit_history(limit=30)
         if audits:
-            st.dataframe(pd.DataFrame(audits), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(audits), width="stretch", hide_index=True)
         else:
             st.caption("No manual review actions logged yet.")
 
@@ -963,8 +960,9 @@ def _render_settings_page(settings: config.RuntimeSettings) -> None:
                 role_clean = role.strip().upper()
                 if cam_clean and role_clean in config.VALID_EVENT_TYPES:
                     parsed_roles[cam_clean] = role_clean
-            if not parsed_roles:
-                parsed_roles = dict(config.DEFAULT_CAMERA_ROLES)
+            if not parsed_roles or len(parsed_roles) != sum(bool(line.strip()) for line in roles_text.splitlines()):
+                st.error("Use a unique camera ID and ENTRY or EXIT on each line.")
+                return
 
             updated = config.RuntimeSettings(
                 model_path=model_path_val.strip() or settings.model_path,
@@ -1015,9 +1013,14 @@ def render_dashboard() -> None:
     model_info = get_model_status(settings.resolved_model_path())
     stats = database.get_event_statistics()
 
-    st.sidebar.markdown("## 🎓 Campus Gate ANPR")
-    st.sidebar.caption("University Entry/Exit Control")
-
+    st.sidebar.html("""
+        <div class="brand">
+          <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+            <rect width="44" height="44" rx="12" fill="#59dfbf"/>
+            <path d="M10 18v-6h7m10 0h7v6m0 8v6h-7m-10 0h-7v-6M15 22h14"
+                  fill="none" stroke="#102b3d" stroke-width="3" stroke-linecap="round"/>
+          </svg><div><b>Campus Gate</b><small>VEHICLE MONITOR</small></div>
+        </div>""")
     page = st.sidebar.radio(
         "Navigation",
         [
@@ -1028,27 +1031,21 @@ def render_dashboard() -> None:
             "Manual Review Queue",
             "System Settings",
         ],
+        key="navigation",
     )
-
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("**System Health**")
-    st.sidebar.write(f"YOLO Model: {'✅ Ready' if model_info['exists'] else '⚠️ Missing'}")
-    st.sidebar.write(f"SQLite Events: **{stats['total_events']}**")
-    st.sidebar.write(f"Pending Reviews: **{stats['pending_reviews']}**")
-    st.sidebar.caption(f"Device: {model_info['device'].upper()} | Offline Prototype")
-
-    st.markdown(
-        """
-        <div class="header-banner">
-            <h1>Smart University Vehicle Monitoring System</h1>
-            <p>AI-Powered Number Plate Recognition and Entry/Exit Management</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
+    st.sidebar.divider()
+    st.sidebar.markdown("**Local system**")
+    st.sidebar.caption(f"Detector weights {'available' if model_info['exists'] else 'missing'} · {model_info['device'].upper()}")
+    st.sidebar.caption(f"{stats['total_events']} readings · {stats['pending_reviews']} pending")
+    st.sidebar.button("Refresh data", icon=":material/refresh:", width="stretch")
+    current = st.session_state.get("video_job")
+    if current and current.is_running() and page != "Live / Video Monitor":
+        st.sidebar.button("Return to active monitor", on_click=_navigate, args=("Live / Video Monitor",))
+        st.sidebar.button("Stop processing", on_click=current.request_stop)
+    st.html(f'<div class="eyebrow">CAMPUS OPERATIONS &nbsp; / &nbsp; {date.today():%d %b %Y}</div>')
     if page == "Overview Dashboard":
-        _render_overview_page(settings)
+        st.html('<div class="page-title">Gate overview</div>')
+        _render_overview_page(settings, stats)
     elif page == "Live / Video Monitor":
         _render_live_monitor_page(settings)
     elif page == "Vehicle Search":

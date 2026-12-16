@@ -14,7 +14,7 @@
 ### Windows (PowerShell / Command Prompt)
 
 ```powershell
-cd C:\Users\KIIT\Downloads\VechileMonitoring
+cd Campus-Vehicle-ANPR
 python -m venv venv
 venv\Scripts\activate
 pip install --upgrade pip

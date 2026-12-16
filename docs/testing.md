@@ -48,7 +48,7 @@ pytest -v
 ## 3. Observed Test Results
 
 - **Automated Unit, Pipeline & Dashboard Smoke Suite (`pytest -v`):**
-  - **26 / 26 tests passed** in Python 3.11.18 (`tests/test_database.py`, `tests/test_validation.py`, `tests/test_ocr.py`, `tests/test_event_processor.py`, `tests/test_pipeline.py`, `tests/test_dashboard.py`).
+  - **53 / 53 tests passed** in Python 3.11.18 (`tests/test_database.py`, `tests/test_validation.py`, `tests/test_ocr.py`, `tests/test_event_processor.py`, `tests/test_pipeline.py`, `tests/test_dashboard.py`, `tests/test_stability.py`).
 - **Live HTTP Health Probe (`streamlit run app.py`):**
   - Verified `/_stcore/health` returned HTTP `200 ok`.
 - **Missing-Model & Missing-Input CLI Guard (`main.py`):**
@@ -56,7 +56,23 @@ pytest -v
 
 ---
 
-## 4. Field Evaluation Metrics (To Be Recorded With Real Model & Footage)
+## 4. Video evaluation
+
+The regression suite also covers cancellation, resource sharing, invalid uploads, capture release, temporary file cleanup, moving plate votes, duplicate evidence, replay order, navigation and pending exits.
+
+On a local CPU run with one 788-frame recording at 30 FPS, sampling every fifth frame analyzed 158 frames. Before the stricter confirmation checks, the CLI processed 8.00 sampled frames/s. Streamlit AppTest processed 8.04 sampled frames/s. Both saved 15 readings, with 13 pending review. Tests used separate SQLite files with evidence saving disabled. The recording and database remain private.
+
+After adding the prefix check and independent frame confidence requirement, the CLI processed the same clip in 19.85 seconds (7.96 sampled frames/s). All 15 records went to review under Indian validation without forcing review-only mode. The footage includes Chinese plates outside the English reader’s supported script. The result measures routing, not OCR accuracy.
+
+The clip has no verified passage labels. These results measure throughput and review workload. They cannot establish precision, recall, or whether the tracker missed vehicles. Check direction, overlapping vehicles, short passages and incorrect confirmations on labelled footage before deployment.
+
+## 5. Crossing checks
+
+The controlled tests exercise all four entry directions, reversal, line jitter, a stationary plate, and the monitor toggle. For a real test, keep the camera fixed, use review-only mode and compare the marked tracks with hand-labelled passages in each direction. Check that fixed camera roles do not override movement. Use separate test databases to avoid cooldown effects across trials.
+
+Two local recordings were tested in isolated databases with review-only mode, every fifth frame, and downward entry across a line at 75% of image height. The dense traffic clip yielded one pending crossing at 2.33 seconds (91 analyzed frames, detector size 1280). The divided road clip yielded two at 2 and 3 seconds (80 analyzed frames, size 640). Direction was assigned for testing. These clips have no verified gate labels or passage totals.
+
+## 6. Field evaluation still required
 
 Because `models/license_plate_detector.pt` and real campus vehicle footage are external dependencies not bundled in the repository, **no real-world accuracy, precision, recall, or FPS benchmarks are fabricated here**.
 

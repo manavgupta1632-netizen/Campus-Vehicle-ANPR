@@ -113,3 +113,32 @@ def test_unconfigured_camera_raises_value_error(processor: EventProcessor) -> No
             ocr_confidence=0.90,
             camera_id="UNKNOWN_CAM",
         )
+
+
+def test_duplicate_does_not_write_evidence(processor):
+    calls = []
+    for _ in range(2):
+        processor.process_observation("OD02AB1234", .93, .94, "ENTRY_GATE_1",
+                                      evidence_factory=lambda: calls.append(1) or "plate.jpg")
+    assert calls == [1]
+
+
+def test_replaying_older_footage_ignores_future_matches(processor):
+    start = datetime(2025, 1, 1, 8).astimezone()
+
+    def read(minutes):
+        return processor.process_observation("OD02AB1234", .95, .96, "ENTRY_GATE_1",
+            observation_time=start + timedelta(minutes=minutes)).action
+
+    for minute in range(10, 22, 2):
+        assert read(minute) == "saved"
+    assert read(0) == "saved"
+    processor.reset_cooldown_cache()
+    assert read(0) == "suppressed_duplicate"
+
+
+def test_review_only_blocks_high_confidence_confirmation(processor):
+    processor.require_manual_review_for_all = True
+    decision = processor.process_observation("OD02AB1234", .99, .99, "ENTRY_GATE_1")
+    assert decision.review_status == "pending"
+    assert "Operator requested" in database.get_pending_reviews(processor.db_path)[0]["review_notes"]

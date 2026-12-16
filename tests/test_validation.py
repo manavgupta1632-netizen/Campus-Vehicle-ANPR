@@ -88,3 +88,15 @@ def test_ambiguous_characters_flagged_without_mutation() -> None:
     assert "O/0" in groups
     assert "B/8" in groups
     assert "S/5" in groups
+
+
+def test_prefix_policy_keeps_raw_text_and_generic_mode():
+    reading = evaluate_recognition("AA82545", .98, .99, validation_mode="indian")
+    assert reading.needs_manual_review and reading.raw_text == "AA82545"
+    assert not evaluate_recognition("AA82545", .98, .99, validation_mode="generic").needs_manual_review
+    for text in ("22BH1234AA", "DL3CAF1234", "MH12DE1433"):
+        assert not evaluate_recognition(text, .98, .99, validation_mode="indian").needs_manual_review
+
+
+def test_removed_script_character_requires_review():
+    assert evaluate_recognition("\u6d59OD02AB1234", .98, .99).needs_manual_review
