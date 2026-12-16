@@ -168,6 +168,27 @@ def validate_plate_format(
     return True, True, None
 
 
+def review_candidates(text: str, mode: str = "indian") -> list[str]:
+    """Offer bounded, unverified alternatives only for a malformed standard plate."""
+    value = normalize_plate_text(text)
+    if (mode != "indian" or value[:2] not in AUTO_CONFIRM_PREFIXES
+            or not 7 <= len(value) <= 11 or validate_plate_format(value)[1]):
+        return []
+    digits = str.maketrans("OIZSB", "01258")
+    letters = str.maketrans("01258", "OIZSB")
+    options = []
+    for district_length in (2, 1):
+        split = 2 + district_length
+        if not 0 <= len(value) - split - 4 <= 3:
+            continue
+        candidate = (value[:2] + value[2:split].translate(digits)
+                     + value[split:-4].translate(letters) + value[-4:].translate(digits))
+        changes = sum(a != b for a, b in zip(candidate, value))
+        if 1 <= changes <= 2 and INDIAN_STANDARD_PATTERN.fullmatch(candidate):
+            options.append(candidate)
+    return options
+
+
 def evaluate_recognition(
     raw_text: Optional[str],
     detection_confidence: Optional[float],
@@ -251,7 +272,8 @@ def cleanup_old_evidence(evidence_dir: Path, retention_days: int) -> int:
     cutoff = datetime.now().astimezone() - timedelta(days=retention_days)
     deleted = 0
     for item in evidence_dir.iterdir():
-        if not item.is_file() or item.name == ".gitkeep":
+        if item.is_symlink() or not item.is_file() or not re.fullmatch(
+                r"\d{8}_\d{6}_\d{6}_[\w-]+_[A-Z0-9]+\.jpg", item.name):
             continue
         try:
             mtime = datetime.fromtimestamp(item.stat().st_mtime).astimezone()

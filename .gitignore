@@ -42,3 +42,6 @@ database/*.db-wal
 database/*.db-shm
 logs/*.log.*
 .streamlit/secrets.toml
+
+database/backups/
+database/accounts.db*

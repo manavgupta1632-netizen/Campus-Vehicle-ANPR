@@ -100,3 +100,17 @@ def test_prefix_policy_keeps_raw_text_and_generic_mode():
 
 def test_removed_script_character_requires_review():
     assert evaluate_recognition("\u6d59OD02AB1234", .98, .99).needs_manual_review
+
+
+def test_review_hints_are_bounded_and_do_not_change_validation():
+    from utils import review_candidates
+
+    raw = "ODOZAB1234"
+    assert review_candidates(raw) == ["OD02AB1234", "OD0ZAB1234"]
+    assert review_candidates("KAOSMN9988")[0] == "KA05MN9988"
+    assert review_candidates(raw, "generic") == []
+    assert review_candidates("OD02AB1234") == []
+    assert review_candidates("ODOSMN99BB") == []
+    assert review_candidates("UNREADABLE") == []
+    result = evaluate_recognition(raw, .99, .99)
+    assert result.normalized_text == raw and result.needs_manual_review

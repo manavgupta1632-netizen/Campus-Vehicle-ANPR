@@ -1,4 +1,4 @@
-"""Automated UI smoke tests verifying all 6 Streamlit dashboard pages render without error."""
+"""Automated UI smoke tests verifying all 8 Streamlit dashboard pages render without error."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
+import access
 import config
+import pytest
 import database
 
 APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
@@ -14,11 +16,28 @@ APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
 PAGES = [
     "Overview Dashboard",
     "Live / Video Monitor",
+    "Campus Analytics",
     "Vehicle Search",
     "Vehicle Event History",
     "Manual Review Queue",
     "System Settings",
+    "Administration",
 ]
+
+
+@pytest.fixture(autouse=True)
+def isolated_accounts(monkeypatch, tmp_path):
+    monkeypatch.setattr(access, "STORE", tmp_path / "accounts.db")
+    monkeypatch.setattr(config, "EVIDENCE_DIRECTORY", tmp_path / "evidence")
+    access.create_user("tester", "temporary fixture passphrase")
+
+
+def signed_in(name="tester"):
+    at = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+    at.text_input[0].set_value(name)
+    at.text_input[1].set_value("temporary fixture passphrase")
+    at.button[0].click().run()
+    return at
 
 
 def test_all_dashboard_pages_render_without_exception(tmp_path: Path, monkeypatch) -> None:
@@ -46,7 +65,7 @@ def test_all_dashboard_pages_render_without_exception(tmp_path: Path, monkeypatc
         db_path=temp_db,
     )
 
-    at = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+    at = signed_in()
     assert not at.exception, f"Initial page raised exception: {at.exception}"
 
     for page_name in PAGES:
@@ -56,7 +75,7 @@ def test_all_dashboard_pages_render_without_exception(tmp_path: Path, monkeypatc
 
 def test_empty_overview_actions_and_recording_time(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATABASE_PATH", tmp_path / "empty.db")
-    at = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    at = signed_in()
     next(b for b in at.button if b.label == "Open monitor").click().run()
     at.selectbox[0].set_value("Upload Video").run()
     at.toggle[0].set_value(True).run()
@@ -69,3 +88,31 @@ def test_empty_overview_actions_and_recording_time(tmp_path, monkeypatch):
     next(b for b in at.button if b.label == "Review readings").click().run()
     assert at.sidebar.radio[0].value == "Manual Review Queue"
     assert not at.exception
+
+
+def test_weekly_analytics_navigation(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_PATH", tmp_path / "weekly.db")
+    at = signed_in()
+    next(b for b in at.button if b.label == "Explore campus analytics").click().run()
+    next(r for r in at.radio if r.label == "Report period").set_value("Weekly").run()
+    assert not at.exception
+    assert len(at.dataframe[-1].value) == 7
+    assert at.get("download_button")[0].label == "Download weekly report"
+
+
+def test_operator_review_and_logout(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_PATH", tmp_path / "operator.db")
+    admin = access.authenticate("tester", "temporary fixture passphrase")
+    access.create_user("reviewer", "temporary fixture passphrase", admin=admin)
+    database.initialize_database()
+    eid = database.save_vehicle_event("OD02AB1234", "ENTRY", "ENTRY_GATE_1", .8, .9)
+    at = signed_in("reviewer")
+    assert "Administration" not in at.sidebar.radio[0].options
+    assert "System Settings" not in at.sidebar.radio[0].options
+    at.sidebar.radio[0].set_value("Vehicle Event History").run()
+    assert not at.get("download_button")
+    at.sidebar.radio[0].set_value("Manual Review Queue").run()
+    at.button(key=f"confirm_{eid}").click().run()
+    assert "reviewer" in database.get_audit_history(event_id=eid)[0]["reviewer_note"]
+    next(b for b in at.sidebar.button if b.label == "Sign out").click().run()
+    assert not at.sidebar.radio and not at.exception

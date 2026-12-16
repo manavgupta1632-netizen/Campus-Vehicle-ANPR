@@ -28,13 +28,15 @@ An AI-powered prototype using **Ultralytics YOLO**, **OpenCV**, **EasyOCR**, **S
 - **Dual-Crop EasyOCR Engine:** Cached EasyOCR reader, multi-line plate reading order sorting, raw + normalized text retention, and fallback comparison against the un-preprocessed crop.
 - **Format & Confidence Gating:** Indian state/BH and generic alphanumeric format modes, configurable YOLO/OCR thresholds, ambiguous character flagging (`O/0`, `I/1`, `B/8`, `S/5`), and human-in-the-loop review.
 - **Gate Role Mapping & Deduplication:** Explicit `ENTRY` / `EXIT` source roles and cooldown-based duplicate suppression across memory and SQLite.
-- **Six-Page Streamlit Dashboard:**
+- **Eight-Page Streamlit Dashboard:**
   1. **Overview Dashboard** (real-time SQLite KPIs, entry/exit charts, daily activity, source status)
   2. **Live / Video Monitor** (upload/sample/webcam, frame skip, bounding boxes, FPS, live event status)
-  3. **Vehicle Search** (normalized lookup, first/last seen, unresolved entry detection)
-  4. **Vehicle Event History** (date/plate/type/camera/status filters + CSV export)
-  5. **Manual Review Queue** (evidence image inspection, confirm, correct & audit, or reject)
-  6. **System Settings** (thresholds, preprocessing toggles, camera roles, evidence retention)
+  3. **Campus Analytics** (estimated occupancy, overnight visits, hourly traffic and daily or weekly reports)
+  4. **Vehicle Search** (normalized lookup, first/last seen, unresolved entry detection)
+  5. **Vehicle Event History** (date/plate/type/camera/status filters + CSV export)
+  6. **Manual Review Queue** (evidence image inspection, confirm, correct & audit, or reject)
+  7. **System Settings** (administrator only)
+  8. **Administration** (operator management and vehicle database snapshots)
 
 ---
 
@@ -101,7 +103,8 @@ VechileMonitoring/
 ├── ocr.py                     # Cached EasyOCR reader, multi-line sorting, fallback compare
 ├── event_processor.py         # ENTRY/EXIT source role resolution & cooldown deduplication
 ├── video_processor.py         # End-to-end OpenCV frame/video pipeline
-├── dashboard.py               # 6-page Streamlit UI
+├── visits.py                  # Confirmed visit pairing and aggregate reports
+├── dashboard.py               # 8-page Streamlit UI
 ├── requirements.txt           # Compatible Python dependencies
 ├── .env.example               # Example environment configuration
 ├── .gitignore
@@ -156,7 +159,8 @@ Download a plate-specific YOLO model into `models/license_plate_detector.pt` by 
 
 Then start the dashboard:
 ```powershell
-streamlit run app.py
+python access.py  # first setup only, choose a private administrator passphrase
+python -m streamlit run app.py
 ```
 
 **Linux / macOS:**
@@ -164,15 +168,26 @@ streamlit run app.py
 python3.11 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-streamlit run app.py
+python access.py  # first setup only, choose a private administrator passphrase
+python -m streamlit run app.py
 ```
 
 ---
 
+### Dashboard accounts and recovery
+
+Run setup in a private interactive terminal from the project directory. Choose 15–256 characters for the passphrase and keep it in a password manager. There is no default login. The first account is the administrator. The local dashboard binds to 127.0.0.1. Use **Administration** to create or disable named operators. Disabling invalidates previous sessions, including after reactivation. Five consecutive failed sign-ins trigger a one-minute wait.
+
+Operators can monitor, search, review and download aggregate analytics. Settings, the explicit bulk history CSV, account management and database copies require administrator access. Operators can still copy visible data. Review decisions record the username. Sessions expire after 15 minutes without a full dashboard interaction or eight hours total. Automatic polling does not extend a session. Sign out before leaving a shared machine.
+
+Use **Create verified backup** for a vehicle database snapshot and **Restore to a separate database** for recovery. Stop all writers, set DATABASE_PATH in .env to the displayed recovered file, then restart. The previous file remains untouched. Snapshots exclude accounts, settings and evidence images. Protect these files and the backups separately with OS permissions and encrypted storage. The CLI and direct filesystem access are outside dashboard authentication.
+
+Retention checks run when processing starts and approximately hourly while a signed-in dashboard is active. Run `python maintenance.py` for a standalone sweep. Only app-pattern JPEG files older than the configured age are eligible. Zero disables deletion. Database events, logs and backups require separate retention decisions.
+
 ## 7. Demonstration Workflow (For Beginners)
 
 1. Ensure `models/license_plate_detector.pt` is placed in `models/` (see [`models/README.md`](models/README.md)).
-2. Start the app with `streamlit run app.py`.
+2. Run `python access.py` once, then launch `python -m streamlit run app.py` and sign in.
 3. Open **Live / Video Monitor**, choose **Upload Video** (or **Sample Video**), and select `ENTRY_GATE_1` (`ENTRY`).
 4. Click **Start Processing** to view YOLO plate bounding boxes, cropped plate previews, EasyOCR text, confidence scores, and saved SQLite status.
 5. Open **Overview Dashboard** to verify live KPI metrics and charts update from SQLite.
@@ -199,6 +214,12 @@ python main.py --source data/sample_videos/entry_gate.mp4 --camera ENTRY_GATE_1 
 ```
 
 Frame offsets are estimated using the video frame rate. Without a start time or usable frame rate, events use processing time. Review notes retain the source frame and available offset. By default the assigned gate role determines direction.
+
+### Campus Analytics
+
+Select **Daily** or **Weekly** and a through date. Weekly reports cover seven local calendar days ending on that date. Today's report stops at the current time. Open visits include confirmed entries before the reporting period that have no subsequent confirmed exit by the cutoff. A missed exit or imported recording can skew this estimate.
+
+Repeated entries restart a stay. Unmatched exits and repeated entries appear under **Pairing issues**. Visits and mean durations are grouped by exit date. Overnight means crossing local midnight. Peak hours combine entries and exits across the selected dates. CSV summaries contain daily totals without vehicle identifiers.
 
 ### Shared gates and crossing lines
 
@@ -234,3 +255,7 @@ See [`docs/testing.md`](docs/testing.md) for test coverage and exact observed re
 
 - **Privacy:** All data stays local by default. Connecting live university CCTV cameras requires written institutional authorization, access restrictions, and a defined data retention policy (`EVIDENCE_RETENTION_DAYS`). Never rely solely on automated OCR for disciplinary or security access decisions.
 - **Limitations:** Recognition accuracy depends on lighting, motion blur, camera angle, plate condition, and the chosen plate-detection weights. A single camera cannot automatically determine vehicle direction without explicit gate configuration or a validated tracking method.
+
+### Reproducing the accuracy and stability checks
+
+Run `python evaluate.py --synthetic` with local weights for a small diagnostic. See [evaluation and replay instructions](docs/testing.md#6-reproducible-image-evaluation) for private labelled datasets, metric definitions and repeated-video tests. The manual review queue can display possible character mix-ups in Indian mode. Always verify a correction against the original crop.

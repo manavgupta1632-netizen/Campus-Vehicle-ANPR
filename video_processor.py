@@ -61,6 +61,7 @@ class FrameProcessingResult:
     skipped: bool = False
     total_frames: Optional[int] = None
     detection_count: int = 0
+    detections: list[PlateDetection] = field(default_factory=list)
 
 
 def load_image_file(image_path: Path | str) -> np.ndarray:
@@ -404,6 +405,7 @@ class VideoPipeline:
             fps=fps,
             skipped=False,
             detection_count=len(detections),
+            detections=detections,
         )
 
     def process_image_file(

@@ -65,7 +65,7 @@ See [`workflow.md`](workflow.md) for the step-by-step pipeline from frame captur
 - **OCR Recognition (`ocr.py`):** Caches one `easyocr.Reader`, sorts multi-line detections in reading order, extracts raw + normalized text + confidence, and compares against the original crop when needed.
 - **Validation & Event Processing (`utils.py`, `event_processor.py`):** Validates Indian/generic formats, checks YOLO/OCR thresholds, flags ambiguous characters (`O/0`, `I/1`, `B/8`, `S/5`), enforces gate roles, and applies cooldown deduplication.
 - **Database (`database.py`):** Manages `vehicles`, `vehicle_events`, and `review_audit_log` tables with parameterized SQL, indexes, statistics queries, and CSV export.
-- **Dashboard (`dashboard.py`, `app.py`):** Six-page Streamlit UI for Overview, Live/Video Monitor, Vehicle Search, Event History, Manual Review Queue, and System Settings.
+- **Dashboard (`dashboard.py`, `app.py`):** Eight-page Streamlit UI for Overview, Live/Video Monitor, Campus Analytics, Vehicle Search, Event History, Manual Review Queue, System Settings, and Administration.
 
 ## 12. Database Design
 See [`database_design.md`](database_design.md) for table schemas (`vehicles`, `vehicle_events`, `review_audit_log`), indexes, foreign keys, and example rows.
@@ -86,7 +86,7 @@ All modules were implemented independently in Python 3.11 inside `VechileMonitor
 See [`testing.md`](testing.md). All **26 automated pytest test cases** (covering SQLite operations, normalization & validation, mocked EasyOCR, event deduplication, OpenCV synthetic MP4 pipeline, missing-model error handling, and all 6 Streamlit dashboard pages via `AppTest`) passed on Python 3.11.18.
 
 ## 16. Results
-- The complete modular software application, SQLite database layer, automated test suite (53/53 passing), and 6-page Streamlit dashboard are implemented and verified.
+- The complete modular software application, SQLite database layer, automated test suite (71/71 passing), and 8-page Streamlit dashboard are implemented and verified.
 - Live end-to-end YOLO plate inference on real vehicle footage remains **pending installation of `models/license_plate_detector.pt` and authorized sample vehicle videos/images**.
 
 ## 17. Limitations
@@ -150,7 +150,7 @@ The prototype successfully demonstrates an end-to-end, modular ANPR and campus g
 - `vehicle_events` (timestamped ENTRY/EXIT, confidences, camera ID, review status, evidence path)
 - `review_audit_log` (auditable operator corrections and status transitions)
 
-### Slide 8: Streamlit Dashboard (6 Pages)
+### Slide 8: Streamlit Dashboard (8 Pages)
 - Overview Dashboard (KPIs & charts)
 - Live / Video Monitor (image, MP4, sample video, optional webcam)
 - Vehicle Search (timeline & unresolved entry check)
@@ -160,7 +160,7 @@ The prototype successfully demonstrates an end-to-end, modular ANPR and campus g
 
 ### Slide 9: Implementation & Verification Results
 - Modular 10-file Python codebase implemented and tested
-- **53 / 53** automated `pytest` tests passing (including Streamlit `AppTest` across all 6 pages)
+- **71 / 71** automated `pytest` tests passing (including Streamlit `AppTest` across all 8 pages)
 - Missing-model guard verified; real-footage accuracy metrics pending model download (`models/license_plate_detector.pt`)
 
 ### Slide 10: Future Scope & Conclusion

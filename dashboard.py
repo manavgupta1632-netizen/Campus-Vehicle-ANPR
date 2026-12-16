@@ -1,23 +1,26 @@
 """
 Professional Streamlit dashboard for the Smart University Vehicle Monitoring System.
 
-Provides 6 operational views backed by live SQLite records:
+Provides 8 operational views backed by live SQLite records:
 1. Overview Dashboard
 2. Live / Video Monitor
 3. Vehicle Search
 4. Vehicle Event History
 5. Manual Review Queue
 6. System Settings
+7. Campus Analytics
+8. Administration
 """
 
 from __future__ import annotations
 
 from html import escape
+import sqlite3
 import shutil
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -28,10 +31,13 @@ import streamlit as st
 
 
 import config
+import access
+import maintenance
 import database
+import visits
 from detector import get_model_status, load_detector
 from ocr import get_ocr_reader
-from utils import get_logger, get_process_memory_mb, normalize_plate_text
+from utils import get_logger, get_process_memory_mb, normalize_plate_text, review_candidates
 from video_processor import CrossingLine, VideoInputError, VideoPipeline
 
 logger = get_logger("dashboard")
@@ -416,6 +422,7 @@ def _render_overview_page(settings: config.RuntimeSettings, stats: dict) -> None
         with col:
             _metric_card(label, stats[key], color)
 
+    st.button("Explore campus analytics", on_click=_navigate, args=("Campus Analytics",), icon=":material/analytics:")
     traffic, queue = st.columns([2, 1])
     with traffic, st.container(border=True):
         st.markdown("#### Gate activity")
@@ -454,6 +461,57 @@ def _render_overview_page(settings: config.RuntimeSettings, stats: dict) -> None
                              "OCR confidence", min_value=0.0, max_value=1.0, format="percent")})
         else:
             st.caption("No readings yet. Upload an image or video in the monitor to begin.")
+
+
+def _render_analytics_page() -> None:
+    st.html('<div class="page-title">Campus analytics</div>')
+    st.caption("Confirmed readings only · Local time · Estimated occupancy can include missed exits.")
+    left, right = st.columns(2)
+    period = left.radio("Report period", ["Daily", "Weekly"], horizontal=True)
+    end = right.date_input("Through date", value=date.today(), max_value=date.today())
+    if not end:
+        return
+    days = 7 if period == "Weekly" else 1
+    cutoff = min(datetime.now(), datetime.combine(end, datetime.max.time()))
+    report = visits.load_report(cutoff, days)
+    active = report["active"]
+    summary = pd.DataFrame(report["daily"])
+    mean = report["mean_minutes"]
+    st.caption(f"{summary.iloc[0]['Date']} through {cutoff:%Y-%m-%d %H:%M} · "
+               "Estimates include entries before this period. Visits count on the exit date.")
+    cards = [("Estimated on campus", len(active)), ("Open overnight", sum(r["Overnight"] for r in active)),
+             ("Completed visits", len(report["completed"])), ("Mean stay", f"{mean:g} min" if mean is not None else "—")]
+    for col, (label, value) in zip(st.columns(4), cards):
+        with col:
+            _metric_card(label, value, "#08786f")
+    with st.container(border=True):
+        st.markdown("#### Traffic by hour")
+        if report["peaks"]:
+            st.caption(f"Busiest hour starts · {', '.join(report['peaks'])} · "
+                       f"{report['peak_count']} movements per peak hour across the selected dates")
+            st.bar_chart(pd.DataFrame(report["hourly"]).set_index("Hour"),
+                         color=["#08786f", "#6782de"], height=240)
+        else:
+            st.info("No confirmed movements in this period.")
+    tabs = st.tabs(["Open visits", "Completed visits", "Pairing issues", "Daily totals"])
+    for tab, key in zip(tabs, ("active", "completed", "issues")):
+        with tab:
+            rows = report[key]
+            if key == "active":
+                if st.checkbox("Overnight only"):
+                    rows = [r for r in rows if r["Overnight"]]
+            if key == "issues":
+                st.caption("Repeated entries restart the visit. Exits without an entry do not create a stay.")
+            if rows:
+                st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            else:
+                st.caption("No matching records.")
+    with tabs[3]:
+        st.dataframe(summary, hide_index=True, width="stretch")
+    st.download_button(f"Download {period.lower()} report", visits.export_summary(report),
+                       file_name=f"traffic_{period.lower()}_{end}.csv", mime="text/csv",
+                       icon=":material/download:")
+    st.caption("CSV contains daily totals and mean durations without plates or camera identifiers.")
 
 
 def _render_observation_details(observations: List[Any], fps: float) -> None:
@@ -544,6 +602,9 @@ def _render_job(job: VideoWorkerJob, polling: bool = False) -> None:
 
 @st.fragment(run_every=0.5)
 def _poll_job(job: VideoWorkerJob) -> None:
+    if not access.valid(st.session_state.get("identity")):
+        _sign_out()
+        st.rerun()
     _render_job(job, polling=True)
 
 
@@ -790,6 +851,8 @@ def _render_event_history_page(settings: config.RuntimeSettings) -> None:
     df = _events_to_dataframe(filtered[(page - 1) * 50:page * 50])
     st.dataframe(df, width="stretch", hide_index=True)
 
+    if not access.valid(st.session_state.get("identity"), admin=True):
+        return
     csv_data = database.export_events(
         start_date=start_d.isoformat() if start_d else None,
         end_date=end_d.isoformat() if end_d else None,
@@ -807,7 +870,7 @@ def _render_event_history_page(settings: config.RuntimeSettings) -> None:
     )
 
 
-def _render_manual_review_page() -> None:
+def _render_manual_review_page(reviewer: str, mode: str) -> None:
     st.subheader("Manual Review Queue")
     st.caption(
         "Uncertain OCR readings and format mismatches are held here so an authorized operator "
@@ -831,7 +894,8 @@ def _render_manual_review_page() -> None:
                         candidate = Path(ev_path_raw)
                         if not candidate.is_absolute():
                             candidate = config.BASE_DIR / candidate
-                        if candidate.is_file():
+                        if (candidate.resolve().parent == config.EVIDENCE_DIRECTORY.resolve()
+                                and candidate.suffix.lower() == ".jpg" and candidate.is_file()):
                             st.image(str(candidate), caption=f"Evidence #{eid}", width="stretch")
                         else:
                             st.caption("Evidence image file not found on disk.")
@@ -855,6 +919,12 @@ def _render_manual_review_page() -> None:
                         st.caption(ev["review_notes"])
 
                 with col_act:
+                    hints = review_candidates(ev["plate_number"], mode)
+                    if hints:
+                        with st.expander("Possible character mix-ups"):
+                            st.caption("Check the original image first. These guesses can be wrong.")
+                            for hint in hints:
+                                st.code(hint, language=None)
                     corrected_input = st.text_input(
                         "Corrected Plate",
                         value="" if ev["plate_number"] == "UNREADABLE" else ev["plate_number"],
@@ -866,7 +936,7 @@ def _render_manual_review_page() -> None:
                             database.update_review_status(
                                 eid,
                                 "confirmed",
-                                reviewer_note="Operator confirmed normalized OCR reading.",
+                                reviewer_note=f"{reviewer} confirmed normalized OCR reading.",
                             )
                             st.rerun()
                     with b2:
@@ -874,7 +944,7 @@ def _render_manual_review_page() -> None:
                             database.update_review_status(
                                 eid,
                                 "rejected",
-                                reviewer_note="Operator rejected uncertain reading.",
+                                reviewer_note=f"{reviewer} rejected uncertain reading.",
                             )
                             st.rerun()
 
@@ -883,7 +953,8 @@ def _render_manual_review_page() -> None:
                         if not cleaned or cleaned == "UNREADABLE":
                             st.error("Enter a valid alphanumeric plate before saving.")
                         else:
-                            database.update_corrected_plate(eid, cleaned, new_status="confirmed")
+                            database.update_corrected_plate(eid, cleaned, new_status="confirmed",
+                                                            reviewer_note=f"{reviewer} corrected and confirmed the plate.")
                             st.rerun()
 
     with st.expander("Review & Correction Audit Log"):
@@ -1000,6 +1071,83 @@ def _render_settings_page(settings: config.RuntimeSettings) -> None:
     )
 
 
+def _sign_out():
+    job = st.session_state.get("video_job")
+    if job and job.is_running():
+        job.request_stop()
+    st.session_state.clear()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _hourly_cleanup():
+    return maintenance.retain()
+
+
+@st.fragment(run_every=30)
+def _watch_session():
+    if not access.valid(st.session_state.get("identity")):
+        _sign_out()
+        st.rerun()
+    _hourly_cleanup()
+
+
+def _sign_in():
+    st.title("Campus Gate")
+    if not access.STORE.exists():
+        st.info("Create the first administrator in the project terminal, then refresh this page.")
+        st.code(r".\venv\Scripts\python.exe access.py", language="powershell")
+        return
+    with st.form("login", clear_on_submit=True):
+        name = st.text_input("Username", max_chars=40)
+        password = st.text_input("Passphrase", type="password", max_chars=256)
+        if st.form_submit_button("Sign in", type="primary"):
+            session = access.authenticate(name, password)
+            if session:
+                st.session_state["identity"] = session
+                st.rerun()
+            st.error("Sign-in failed. After repeated attempts, wait one minute before retrying.")
+
+
+def _administration(admin):
+    access.require_admin(admin)
+    st.subheader("Administration")
+    st.caption("Operators can monitor gates and review readings. Settings, raw exports and backups require an administrator.")
+    with st.form("new_operator", clear_on_submit=True):
+        name = st.text_input("Operator username")
+        password = st.text_input("Operator passphrase", type="password", max_chars=256,
+                                 help="Use at least 15 characters.")
+        if st.form_submit_button("Create operator", type="primary"):
+            try:
+                access.create_user(name, password, admin=admin)
+                st.success("Operator created.")
+            except ValueError as exc:
+                st.error(str(exc))
+    with access.accounts() as db:
+        users = db.execute("SELECT name,enabled FROM accounts WHERE role='operator' ORDER BY name").fetchall()
+    for username, enabled in users:
+        label, action = st.columns([3, 1])
+        label.text(f"{username} · {'Enabled' if enabled else 'Disabled'}")
+        if action.button("Disable" if enabled else "Enable", key=f"user_{username}"):
+            access.set_enabled(admin, username, not enabled)
+            st.rerun()
+    st.divider()
+    st.subheader("Vehicle records")
+    st.caption("Backups contain sensitive records and audit history. Keep them private. Accounts and image files are separate.")
+    if st.button("Create verified backup"):
+        st.success(f"Saved {maintenance.snapshot(admin).name}")
+    files = sorted((f.name for f in maintenance.BACKUPS.glob("records_*.db")), reverse=True)
+    if files:
+        name = st.selectbox("Backup", files)
+        if st.button("Restore to a separate database"):
+            try:
+                target = maintenance.restore_copy(admin, name)
+                st.success("Verified copy created. The current database is unchanged.")
+                st.code(f"DATABASE_PATH={target.as_posix()}")
+                st.caption("To activate this copy, stop processing, update .env and restart the app.")
+            except (OSError, ValueError, sqlite3.Error):
+                st.error("Restore failed. Check backup integrity and available disk space.")
+
+
 def render_dashboard() -> None:
     """Main entry point rendering the multi-page Streamlit monitoring dashboard."""
     st.set_page_config(
@@ -1009,6 +1157,15 @@ def render_dashboard() -> None:
         initial_sidebar_state="expanded",
     )
     _inject_custom_css()
+    identity = st.session_state.get("identity")
+    if identity is not None and not access.valid(identity):
+        _sign_out()
+        st.rerun()
+    if identity is None:
+        _sign_in()
+        return
+    st.session_state["identity"] = identity = replace(identity, active=time.monotonic())
+    _watch_session()
     settings = config.load_runtime_settings()
     model_info = get_model_status(settings.resolved_model_path())
     stats = database.get_event_statistics()
@@ -1026,14 +1183,17 @@ def render_dashboard() -> None:
         [
             "Overview Dashboard",
             "Live / Video Monitor",
+            "Campus Analytics",
             "Vehicle Search",
             "Vehicle Event History",
             "Manual Review Queue",
-            "System Settings",
-        ],
+        ] + (["System Settings", "Administration"] if identity.role == "admin" else []),
         key="navigation",
     )
     st.sidebar.divider()
+    st.sidebar.text(f"{identity.name} · {identity.role}")
+    st.sidebar.button("Sign out", on_click=_sign_out)
+    st.sidebar.caption("Sessions expire after 15 minutes of inactivity.")
     st.sidebar.markdown("**Local system**")
     st.sidebar.caption(f"Detector weights {'available' if model_info['exists'] else 'missing'} · {model_info['device'].upper()}")
     st.sidebar.caption(f"{stats['total_events']} readings · {stats['pending_reviews']} pending")
@@ -1048,11 +1208,13 @@ def render_dashboard() -> None:
         _render_overview_page(settings, stats)
     elif page == "Live / Video Monitor":
         _render_live_monitor_page(settings)
+    elif page == "Campus Analytics":
+        _render_analytics_page()
     elif page == "Vehicle Search":
         _render_vehicle_search_page()
     elif page == "Vehicle Event History":
         _render_event_history_page(settings)
     elif page == "Manual Review Queue":
-        _render_manual_review_page()
+        _render_manual_review_page(identity.name, settings.plate_validation_mode)
     elif page == "System Settings":
         _render_settings_page(settings)

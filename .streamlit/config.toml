@@ -11,3 +11,6 @@ backgroundColor = "#102B3D"
 secondaryBackgroundColor = "#1B4054"
 textColor = "#EDF6F9"
 primaryColor = "#59DFBF"
+
+[server]
+address = "127.0.0.1"

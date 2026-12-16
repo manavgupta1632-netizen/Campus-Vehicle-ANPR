@@ -60,7 +60,8 @@ See [models/README.md](../models/README.md) for the recommended `Koushim/yolov8-
 ### Launch the Streamlit Dashboard
 
 ```powershell
-streamlit run app.py
+python access.py  # first setup only, choose a private administrator passphrase
+python -m streamlit run app.py
 ```
 
 The SQLite database (`database/vehicle_records.db`) and runtime directories are initialized automatically on startup.
